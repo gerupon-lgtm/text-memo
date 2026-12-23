@@ -66,7 +66,17 @@
       <button id="search-open" type="button">検索</button>
       <button id="smaller" type="button" aria-label="文字を小さく">A−</button>
       <button id="larger" type="button" aria-label="文字を大きく">A＋</button>
+      <button id="arrange" type="button" title="行の並べ替えと字下げ">整理</button>
       <button id="mode" type="button" hidden></button>
+    </nav>
+    <nav id="arrange-tools" aria-label="行の整理" hidden>
+      <button id="arrange-undo" type="button">元に戻す</button>
+      <button id="arrange-redo" type="button">やり直し</button>
+      <button id="arrange-done" class="primary" type="button">完了</button>
+      <button id="move-up" type="button">↑ 上へ</button>
+      <button id="move-down" type="button">↓ 下へ</button>
+      <button id="outdent" type="button" title="字下げを戻す">← 左へ</button>
+      <button id="indent" type="button" title="字下げ">→ 右へ</button>
     </nav>
   </main>
 </div>

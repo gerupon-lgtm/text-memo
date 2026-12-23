@@ -3,6 +3,7 @@ import { History } from "./history.js";
 import { SearchClient } from "./search-client.js";
 import { ENCODINGS, encodingLabel, decode, encode, defaultExt, splitFileName, memoTitle, fileNameOf } from "./files.js";
 import { parseCsv, formatCsv, columnName } from "./csv.js";
+import { blockRange, moveBlock, indentBlock, indentUnit } from "./lines.js";
 import { marked } from "../vendor/marked.js";
 import DOMPurify from "../vendor/purify.js";
 
@@ -32,6 +33,7 @@ let blocked = false; // 競合の返事を待つ間は自動保存しない
 let saveTimer;
 let table = null;    // 表表示中のデータ {rows, delimiter, tail, stale, shown, cols}
 let cell = null;     // 編集中のセル {r, c, input, before, rowBefore}
+let arranging = false; // 整理中（行の並べ替え）
 let lastDeleted = null;
 const files = new Map(); // メモID → 開いた元ファイル {bytes, encoding, handle, modified}。画面を閉じるまで有効
 
@@ -147,6 +149,7 @@ addEventListener("beforeunload", (e) => {
 
 /* ---------- メモの切り替え ---------- */
 function show(next, { keepMode = false } = {}) {
+  setArranging(false);
   cell = null;
   table = null;
   memo = next;
@@ -253,6 +256,8 @@ function renderBody() {
   if (view && memo.type === "md") renderMarkdown();
   if (table) renderTable();
   $("mode").hidden = !hasView();
+  $("arrange").hidden = view;
+  if (view) setArranging(false);
   $("mode").textContent = view ? (memo.type === "csv" ? "文字で編集" : "編集") : memo.type === "csv" ? "表" : "表示";
   $("backdrop").replaceChildren();
   updateButtons();
@@ -260,8 +265,8 @@ function renderBody() {
 
 function updateButtons() {
   const preview = mode === "view" && memo.type === "md";
-  $("undo").disabled = !history.canUndo;
-  $("redo").disabled = !history.canRedo;
+  for (const id of ["undo", "arrange-undo"]) $(id).disabled = !history.canUndo;
+  for (const id of ["redo", "arrange-redo"]) $(id).disabled = !history.canRedo;
   $("paste").disabled = preview;
 }
 
@@ -280,11 +285,11 @@ $("mode").onclick = () => {
 
 /** 置換や貼り付けなど、アプリ側から本文を入れ替える */
 function setBody(text, caret) {
-  history.push(text, caret ?? 0);
+  history.push(text, caret ?? 0, { from: mode === "text" ? body.selectionStart : undefined });
   applyBody(text, caret);
 }
 
-function applyBody(text, caret) {
+function applyBody(text, caret, caretEnd = caret) {
   const scroll = body.scrollTop;
   if (table) table.stale = false;
   memo.body = text;
@@ -295,7 +300,7 @@ function applyBody(text, caret) {
   } else {
     body.value = text;
     body.scrollTop = scroll;
-    if (caret !== undefined) body.setSelectionRange(caret, caret);
+    if (caret !== undefined) body.setSelectionRange(caret, caretEnd);
   }
   changed();
   runSearch({ soon: true });
@@ -305,6 +310,7 @@ body.addEventListener("input", () => {
   memo.body = body.value;
   history.push(memo.body, body.selectionEnd, { merge: true });
   changed();
+  if (arranging) markBlock();
   if (!$("search").hidden) {
     $("backdrop").replaceChildren();
     runSearch({ soon: true });
@@ -316,7 +322,8 @@ function step(direction) {
   const item = history[direction]();
   if (!item) return;
   applyBody(item.text, Math.min(item.caret, item.text.length));
-  if (mode === "text") reveal(body.selectionStart, body.selectionStart);
+  if (arranging) markBlock({ follow: true });
+  else if (mode === "text") reveal(body.selectionStart, body.selectionStart);
 }
 body.addEventListener("beforeinput", (e) => {
   if (e.inputType === "historyUndo" || e.inputType === "historyRedo") {
@@ -333,10 +340,10 @@ $("name").addEventListener("keydown", (e) => e.key === "Enter" && !e.isComposing
 
 /* ---------- 位置合わせ ---------- */
 /** 入力欄と同じ組み方の裏面で位置を測り、見える所まで動かす。mark=true なら色を付ける */
-function reveal(start, end, mark = false) {
+function reveal(start, end, mark = false, className = "") {
   const back = $("backdrop");
   back.style.width = body.clientWidth + "px";
-  const spot = el("mark", { textContent: body.value.slice(start, end) || "\u200b" });
+  const spot = el("mark", { className, textContent: body.value.slice(start, end) || "\u200b" });
   back.replaceChildren(body.value.slice(0, start), spot, body.value.slice(end) + "\u200b");
   const top = spot.offsetTop;
   if (top < body.scrollTop + 8 || top + spot.offsetHeight > body.scrollTop + body.clientHeight - 24)
@@ -444,7 +451,7 @@ $("csv-view").addEventListener("click", (e) => {
 
 /* ---------- 選択・コピペ ---------- */
 // ボタンを押しても、入力欄の選択とキーボードを保つ
-$("tools").addEventListener("mousedown", (e) => e.preventDefault());
+for (const id of ["tools", "arrange-tools"]) $(id).addEventListener("mousedown", (e) => e.preventDefault());
 
 $("undo").onclick = () => step("undo");
 $("redo").onclick = () => step("redo");
@@ -491,6 +498,63 @@ $("paste").onclick = async () => {
   } else toast("セルの編集が終わっています。もう一度タップしてください");
 };
 
+/* ---------- 整理（行の並べ替え・字下げ） ---------- */
+/** 整理中はキーボードを出さず、触った行を動かす対象にする */
+function setArranging(on) {
+  if (on === arranging) return;
+  arranging = on;
+  if (on) $("search-close").click();
+  $("tools").hidden = on;
+  $("arrange-tools").hidden = !on;
+  body.blur(); // 変換中の文字を確定し、キーボードの出し入れを切り替える
+  body.inputMode = on ? "none" : "";
+  if (on) {
+    body.focus({ preventScroll: true });
+    markBlock({ follow: true });
+  } else $("backdrop").replaceChildren();
+}
+
+const arranged = (action, direction) => {
+  const range = [memo.body, body.selectionStart, body.selectionEnd, direction];
+  return action === "move" ? moveBlock(...range) : indentBlock(...range, indentUnit(memo.body, memo.type));
+};
+
+/** 動かす対象に色を付け、使えないボタンを止める */
+function markBlock({ follow = false } = {}) {
+  if (!arranging) return;
+  const range = blockRange(memo.body, body.selectionStart, body.selectionEnd);
+  const scroll = body.scrollTop;
+  if (range) reveal(range.start, range.end, true, "block");
+  else $("backdrop").replaceChildren();
+  if (!follow) body.scrollTop = scroll;
+  syncBackdrop();
+  for (const [id, action, direction] of ARRANGE) $(id).disabled = !arranged(action, direction);
+}
+
+function arrange(action, direction) {
+  const result = arranged(action, direction);
+  if (!result) return;
+  history.push(result.text, result.start, { from: body.selectionStart });
+  applyBody(result.text, result.start, result.end);
+  if (arranging) markBlock({ follow: true });
+  else reveal(result.start, result.start);
+}
+
+const ARRANGE = [["move-up", "move", -1], ["move-down", "move", 1], ["outdent", "indent", -1], ["indent", "indent", 1]];
+for (const [id, action, direction] of ARRANGE) $(id).onclick = () => arrange(action, direction);
+$("arrange").onclick = () => setArranging(true);
+$("arrange-done").onclick = () => setArranging(false);
+$("arrange-undo").onclick = () => step("undo");
+$("arrange-redo").onclick = () => step("redo");
+document.addEventListener("selectionchange", () => arranging && markBlock());
+body.addEventListener("keydown", (e) => {
+  if (e.isComposing) return;
+  if (arranging && e.key === "Escape") return setArranging(false);
+  const direction = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+  if (e.altKey && !e.ctrlKey && direction) { e.preventDefault(); arrange("move", direction); }
+  if (e.ctrlKey && (e.key === "]" || e.key === "[")) { e.preventDefault(); arrange("indent", e.key === "]" ? 1 : -1); }
+});
+
 /* ---------- 文字の大きさ ---------- */
 let size = 18;
 function setSize(value, { keep = true } = {}) {
@@ -499,6 +563,7 @@ function setSize(value, { keep = true } = {}) {
   document.documentElement.style.setProperty("--size", size + "px");
   body.scrollTop = ratio * body.scrollHeight;
   $("backdrop").replaceChildren();
+  if (arranging) markBlock();
   if (keep) store.setSettings({ size: Math.round(size) });
 }
 $("smaller").onclick = () => setSize(Math.round(size) - 2);
@@ -539,6 +604,7 @@ const query = () => ({
 const sources = () => (table ? table.rows.flat() : [memo.body]);
 
 function openSearch() {
+  setArranging(false);
   if (mode === "view" && memo.type === "md") $("mode").click(); // 書式付き表示では置換できないので編集へ
   const picked = mode === "text" ? body.value.slice(body.selectionStart, body.selectionEnd) : "";
   $("search").hidden = false;

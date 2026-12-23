@@ -104,6 +104,8 @@ test("元に戻す", () => {
   assert.equal(h.undo().text, "");
   assert.equal(h.undo(), null);
   assert.equal(h.redo().text, "ab");
-  h.push("z", 1);
+  h.push("z", 1, { from: 2 });
+  assert.equal(h.undo().caret, 2);
+  h.redo();
   assert.equal(h.redo(), null);
 });

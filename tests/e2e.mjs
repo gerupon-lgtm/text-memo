@@ -250,17 +250,69 @@ await check("大きめのデータの速さ", async (page) => {
   console.log("      本文", rows.length, "文字で10文字入力", Date.now() - t, "ms");
 });
 
+await check("整理：タップした行を子ごと動かす", async (page) => {
+  await body(page).fill("買い物\n  牛乳\n掃除\n洗濯\n");
+  await page.click("#arrange");
+  assert.ok(await page.locator("#tools").isHidden());
+  assert.equal(await body(page).evaluate((b) => b.inputMode), "none");
+  await page.touchscreen.tap(60, 44 + 14 + 15); // 1行目
+  await page.waitForFunction(() => document.querySelector("#backdrop mark.block")?.textContent === "買い物\n  牛乳");
+  assert.ok(await page.locator("#move-up").isDisabled());
+  await page.click("#move-down");
+  assert.equal(await body(page).inputValue(), "掃除\n買い物\n  牛乳\n洗濯\n");
+  await page.screenshot({ path: root + "shots/arrange.png" });
+  await page.click("#indent");
+  assert.equal(await body(page).inputValue(), "掃除\n  買い物\n    牛乳\n洗濯\n");
+  await page.click("#outdent");
+  await page.click("#arrange-undo");
+  await page.click("#arrange-undo");
+  await page.click("#arrange-undo");
+  assert.equal(await body(page).inputValue(), "買い物\n  牛乳\n掃除\n洗濯\n");
+  await page.click("#arrange-done");
+  assert.equal(await page.locator("#backdrop mark").count(), 0);
+  assert.equal(await body(page).evaluate((b) => b.inputMode), "");
+  await body(page).press("Alt+ArrowDown");
+  assert.equal(await body(page).inputValue(), "掃除\n買い物\n  牛乳\n洗濯\n");
+  await page.click("#arrange");
+  await page.click("#list-open");
+  await page.click("#new");
+  assert.ok(await page.locator("#arrange-tools").isHidden());
+});
+
+await check("整理：長い文章でも画面が飛ばない", async (page) => {
+  await body(page).fill(Array.from({ length: 3000 }, (_, i) => `${i}行目の文章`).join("\n"));
+  await page.click("#arrange");
+  await body(page).evaluate((b) => (b.scrollTop = 40000));
+  await page.touchscreen.tap(60, 300);
+  await page.waitForTimeout(200);
+  const y = () => body(page).evaluate((b) => b.scrollTop);
+  assert.ok(Math.abs((await y()) - 40000) < 60, String(await y()));
+  const t = Date.now();
+  for (let i = 0; i < 10; i++) await page.click("#move-down");
+  console.log("      3,000行で10回移動", Date.now() - t, "ms");
+  assert.ok(Math.abs((await y()) - 40000) < 700, String(await y()));
+});
+
 await check("下のボタンが横にはみ出さない", async (page) => {
   for (const width of [320, 360, 375, 412, 600, 800, 915, 1100]) {
     await page.setViewportSize({ width, height: 700 });
     for (const type of ["txt", "md", "csv"]) {
       await page.evaluate((t) => { const s = document.getElementById("type"); s.value = t; s.dispatchEvent(new Event("change")); }, type);
-      const bad = await page.evaluate(() => {
-        const bar = document.getElementById("tools");
+      const measure = (arranging) => page.evaluate((arranging) => {
+        const bar = document.getElementById(arranging ? "arrange-tools" : "tools");
         const cut = [...bar.children].filter((b) => !b.hidden && (b.scrollWidth > b.clientWidth || b.getBoundingClientRect().right > innerWidth)).map((b) => b.textContent);
         return bar.scrollWidth > bar.clientWidth ? ["横スクロール", ...cut] : cut;
-      });
-      assert.deepEqual(bad, [], `${width}px ${type}`);
+      }, arranging);
+      assert.deepEqual(await measure(false), [], `${width}px ${type}`);
+      if (type !== "txt") {
+        await page.click("#mode");
+        assert.deepEqual(await measure(false), [], `${width}px ${type} 切り替え後`);
+        if (width === 375) await page.locator("#tools").screenshot({ path: `${root}shots/tools-375-${type}-text.png` });
+      }
+      await page.click("#arrange");
+      assert.deepEqual(await measure(true), [], `${width}px 整理`);
+      if (width === 375) await page.locator("#arrange-tools").screenshot({ path: `${root}shots/tools-375-arrange.png` });
+      await page.click("#arrange-done");
       if (width === 375 || width === 320) await page.locator("#tools").screenshot({ path: `${root}shots/tools-${width}-${type}.png` });
     }
   }

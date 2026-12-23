@@ -12,9 +12,10 @@ export class History {
     return this.items[this.at].text;
   }
 
-  /** merge=true は連続入力。false は置換など、必ず1回分として残す操作 */
-  push(text, caret, { merge = false, time = Date.now() } = {}) {
+  /** from は操作前のカーソル位置（戻したときに使う）。merge=true は連続入力。false は置換など、必ず1回分として残す操作 */
+  push(text, caret, { merge = false, time = Date.now(), from } = {}) {
     if (text === this.text) return;
+    if (from !== undefined) this.items[this.at].caret = from;
     const redo = this.at < this.items.length - 1;
     this.items.length = this.at + 1;
     if (merge && !redo && this.at > 0 && time - this.last < this.gap) this.items[this.at] = { text, caret };

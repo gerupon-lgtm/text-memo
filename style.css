@@ -52,6 +52,7 @@ mark { background: var(--mark); color: inherit; }
 #body { position: relative; display: block; height: 100%; resize: none; outline: none; background: none; color: inherit; border-radius: 0; touch-action: pan-x pan-y; overscroll-behavior: contain; }
 #backdrop { position: absolute; top: 0; left: 0; color: transparent; pointer-events: none; }
 #backdrop mark { color: transparent; box-shadow: 0 0 0 2px var(--mark); border-radius: 2px; }
+#backdrop mark.block { background: #cfe6d6; box-shadow: 0 0 0 2px #cfe6d6; }
 
 #md-view, #csv-view { position: absolute; inset: 0; overflow: auto; font-size: var(--size); touch-action: pan-x pan-y; }
 #md-view { padding: .875rem 1rem 4rem; line-height: 1.75; overflow-wrap: anywhere; user-select: text; }
@@ -82,17 +83,22 @@ mark { background: var(--mark); color: inherit; }
 #csv-view td textarea { display: block; width: 100%; min-width: 9em; min-height: 2.2em; padding: .35em .6em; border: 2px solid var(--deep); border-radius: 0; font: inherit; color: inherit; background: #fff; resize: none; outline: none; field-sizing: content; }
 #csv-view .more { margin: .75rem; }
 
-/* 狭い画面では2段。上段に5つ、下段に残りを等幅で並べ、横スクロールを出さない */
+/* 狭い画面では2段。等幅で並べ、横スクロールを出さない */
 #editor-pane { container-type: inline-size; }
-#tools { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); gap: .375rem 0; padding: .375rem .3125rem calc(.375rem + env(safe-area-inset-bottom)); background: var(--ground); border-top: 1px solid var(--line); }
-#tools button { grid-column: span 12; min-width: 0; margin: 0 .1875rem; padding: 0; font-size: min(1rem, 3.9cqi); }
-#tools :is(#search-open, #smaller, #larger) { grid-column: span 20; }
-#tools:has(#mode:not([hidden])) :is(#search-open, #smaller, #larger, #mode) { grid-column: span 15; }
+#tools, #arrange-tools { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); gap: .375rem 0; padding: .375rem .3125rem calc(.375rem + env(safe-area-inset-bottom)); background: var(--ground); border-top: 1px solid var(--line); }
+#arrange-tools { background: var(--soft); }
+:is(#tools, #arrange-tools) button { min-width: 0; margin: 0 .1875rem; padding: 0; font-size: min(1rem, 3.9cqi); }
+#tools button { grid-column: span 12; }
+/* 下段：書式や表の表示中は「整理」が、テキストでは切り替えボタンが消えて4つになる */
+#tools:has(> [hidden]) :is(#search-open, #smaller, #larger, #arrange, #mode) { grid-column: span 15; }
+#arrange-tools button { grid-column: span 15; }
+#arrange-tools :is(#arrange-undo, #arrange-redo, #arrange-done) { grid-column: span 20; }
 #mode { background: var(--deep); border-color: var(--deep); color: #fff; font-weight: 700; }
 @container (min-width: 760px) {
-  #tools { display: flex; }
-  #tools button { flex: none; padding: 0 .75rem; }
+  #tools, #arrange-tools { display: flex; }
+  :is(#tools, #arrange-tools) button { flex: none; padding: 0 .75rem; }
   #mode { order: -1; }
+  #arrange-done { order: 1; }
 }
 
 #list { position: absolute; inset: 0; z-index: 5; display: none; flex-direction: column; padding-top: env(safe-area-inset-top); background: var(--ground); }
