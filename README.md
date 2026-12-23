@@ -1,4 +1,6 @@
-# テキストメモ（名称未定）
+# ただのメモ
+
+https://tadamemo.sikumilab.com/
 
 テキスト・マークダウン・CSVを、端末の中だけで自由に書き直せるメモのPWA。SIKUMI LAB。
 
