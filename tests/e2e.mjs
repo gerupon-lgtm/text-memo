@@ -1,0 +1,262 @@
+// 受入条件（docs/design.md 7章）のブラウザ確認。npm i -D playwright の後に npm run e2e
+// CHROME に実行ファイルの場所を渡すと、そのブラウザを使う
+import { chromium } from "playwright";
+import { createServer } from "node:http";
+import { readFile, mkdir } from "node:fs/promises";
+import { extname, join } from "node:path";
+import assert from "node:assert/strict";
+
+const root = new URL("..", import.meta.url).pathname;
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+const server = createServer(async (req, res) => {
+  const path = new URL(req.url, "http://x").pathname;
+  try {
+    const data = await readFile(join(root, path === "/" ? "index.html" : path));
+    res.writeHead(200, { "content-type": types[extname(path)] ?? "text/html" }).end(data);
+  } catch { res.writeHead(404).end(); }
+}).listen(0);
+const base = `http://localhost:${server.address().port}/`;
+const browser = await chromium.launch({ executablePath: process.env.CHROME });
+await mkdir(root + "shots", { recursive: true });
+
+const mobile = { viewport: { width: 412, height: 860 }, hasTouch: true, isMobile: true, acceptDownloads: true, permissions: ["clipboard-read", "clipboard-write"] };
+async function open(options = mobile, url = base) {
+  const context = await browser.newContext(options);
+  // 端末のファイル選択画面は自動操作できないので、別ファイルとして保存する経路で確かめる
+  await context.addInitScript(() => { delete window.showOpenFilePicker; delete window.showSaveFilePicker; });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  await page.goto(url);
+  return { context, page, errors };
+}
+const body = (page) => page.locator("#body");
+const saved = (page) => page.waitForFunction(() => document.getElementById("status").textContent === "保存済み");
+const load = (page, name, data) => page.setInputFiles("#file", { name, mimeType: "text/plain", buffer: Buffer.from(data) });
+async function download(page) {
+  await page.click("#menu-open");
+  const [d] = await Promise.all([page.waitForEvent("download"), page.click("#save-as")]);
+  return { name: d.suggestedFilename(), data: await readFile(await d.path()) };
+}
+let failed = 0;
+async function check(name, fn, options) {
+  const env = await open(options);
+  try {
+    await fn(env.page, env);
+    assert.deepEqual(env.errors, []);
+    console.log("ok   ", name);
+  } catch (e) {
+    failed++;
+    await env.page.screenshot({ path: `${root}shots/fail-${failed}.png` });
+    console.log("FAIL ", name, "\n", e.message);
+  }
+  await env.context.close();
+}
+
+await check("1 入力途中で閉じても残る（0.3秒待たない）", async (page, { context }) => {
+  await body(page).fill("書きかけ\n2行目");
+  await page.close({ runBeforeUnload: true });
+  const again = await context.newPage();
+  await again.goto(base);
+  assert.equal(await body(again).inputValue(), "書きかけ\n2行目");
+});
+
+await check("2 通信なしで起動・編集・保存・検索", async (page, { context }) => {
+  await page.goto(base + "?sw");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  await context.setOffline(true);
+  await page.reload();
+  await body(page).fill("aaa");
+  await page.click("#search-open");
+  await page.fill("#find", "a");
+  await page.waitForFunction(() => document.getElementById("count").textContent.includes("3件"));
+  await saved(page);
+  await page.reload();
+  assert.equal(await body(page).inputValue(), "aaa");
+});
+
+await check("3 正規表現の置換と、1回で元に戻す", async (page) => {
+  for (const [text, find, rep, want] of [
+    ["a\n\nb\n\n\nc", "^\\n", "", "a\nb\nc"],
+    ["2026-12-24", "(\\d{4})-(\\d{2})-(\\d{2})", "$1/$2/$3", "2026/12/24"],
+    ["a\n\nb", "^(?=.)", "- ", "- a\n\n- b"],
+  ]) {
+    await body(page).fill(text);
+    if (await page.locator("#search").isHidden()) { await page.click("#search-open"); await page.click("#regex"); }
+    await page.fill("#find", find);
+    await page.fill("#replace", rep);
+    await page.waitForFunction(() => /[1-9]件/.test(document.getElementById("count").textContent));
+    await page.click("#replace-all");
+    await page.waitForFunction((w) => document.getElementById("body").value === w, want);
+    await page.click("#undo");
+    assert.equal(await body(page).inputValue(), text);
+  }
+  await page.fill("#find", "(");
+  await page.waitForFunction(() => document.getElementById("count").textContent.includes("誤り"));
+});
+
+await check("3b 1件ずつ置換・一覧から移動", async (page) => {
+  await body(page).fill("猫\n" + "行\n".repeat(200) + "猫と猫");
+  await body(page).evaluate((b) => { b.setSelectionRange(0, 0); b.scrollTop = 0; });
+  await page.click("#search-open");
+  await page.fill("#find", "猫");
+  await page.waitForFunction(() => document.getElementById("count").textContent.includes("3件"));
+  await page.fill("#replace", "猫猫");
+  await page.click("#next");
+  await page.click("#replace-one");
+  await page.waitForFunction(() => document.getElementById("count").textContent === "2 / 4件" || document.getElementById("count").textContent === "3 / 4件" || document.getElementById("count").textContent === "4 / 4件");
+  await page.click("#hits-toggle");
+  await page.locator("#hits button").last().click();
+  assert.ok((await body(page).evaluate((b) => b.scrollTop)) > 1000);
+  const wide = await page.evaluate(() => [...document.querySelectorAll("#search button, #search input")].filter((n) => n.offsetParent && n.getBoundingClientRect().right > innerWidth).length);
+  assert.equal(wide, 0, "検索欄が画面からはみ出さない");
+  await page.screenshot({ path: root + "shots/search.png" });
+});
+
+await check("4 終わらない正規表現を打ち切る", async (page) => {
+  await body(page).fill("a".repeat(40) + "!");
+  await page.click("#search-open");
+  await page.click("#regex");
+  await page.fill("#find", "(a+)+$");
+  await page.waitForTimeout(600);
+  await body(page).press("End"); // 計算中も画面が動く
+  await page.waitForFunction(() => document.getElementById("count").textContent.includes("中止"), null, { timeout: 5000 });
+  await page.fill("#find", "!");
+  await page.waitForFunction(() => document.getElementById("count").textContent.includes("1件"));
+});
+
+await check("5・6 CSV：文字コード、表、往復、セルの修正", async (page) => {
+  const sjis = Buffer.concat([Buffer.from([0x93, 0xfa, 0x96, 0x7b]), Buffer.from(',"a,b","c\r\nd","e""f"\r\n1,2,3,4\r\n')]);
+  await load(page, "売上.csv", sjis);
+  await page.waitForSelector("#csv-view td");
+  assert.deepEqual(await page.locator("#csv-view td").allTextContents(), ["日本", "a,b", "c\nd", 'e"f', "1", "2", "3", "4"]);
+  let file = await download(page);
+  assert.equal(file.name, "売上.csv");
+  assert.equal(file.data.toString("utf8"), '\ufeff日本,"a,b","c\r\nd","e""f"\r\n1,2,3,4\r\n');
+  await page.locator("#csv-view td").nth(4).click();
+  await page.keyboard.type("0,");
+  await page.keyboard.press("Enter");
+  file = await download(page);
+  assert.ok(file.data.toString("utf8").endsWith('"10,",2,3,4\r\n'));
+  await page.click("#undo");
+  assert.equal(await page.locator("#csv-view td").nth(4).textContent(), "1");
+  await page.click("#search-open");
+  await page.fill("#find", ",");
+  await page.fill("#replace", '","');
+  await page.waitForFunction(() => document.getElementById("count").textContent.includes("1件"));
+  await page.click("#replace-all");
+  await page.waitForFunction(() => document.querySelectorAll("#csv-view td")[1].textContent === 'a","b');
+  assert.equal(await page.locator("#csv-view td").count(), 8);
+  await page.screenshot({ path: root + "shots/csv.png" });
+});
+
+await check("5b セル編集の途中で閉じても残る", async (page, { context }) => {
+  await load(page, "a.csv", "x,y\n1,2\n");
+  await page.locator("#csv-view td").nth(3).click();
+  await page.keyboard.type("9");
+  await page.close({ runBeforeUnload: true });
+  const again = await context.newPage();
+  await again.goto(base);
+  assert.equal(await again.locator("#csv-view td").nth(3).textContent(), "29");
+});
+
+await check("マークダウン：切り替えと無害化", async (page) => {
+  await load(page, "メモ.md", "# 見出し\n\n- [x] 済み\n- **太字**\n\n|列|値|\n|-|-|\n|a|1|\n\n> 引用\n\n<img src=x onerror=\"window.hit=1\"><script>window.hit=1</script><a href=\"javascript:hit=1\">x</a>\n");
+  assert.equal(await page.locator("#mode").textContent(), "表示");
+  await page.evaluate(() => {});
+  await body(page).evaluate((b) => { b.value = b.value.replace(/<img.*\n/, '<b onclick="hit=1">安全</b><script>window.hit=1</script><a href="javascript:hit=1">x</a>\n'); b.dispatchEvent(new Event("input")); });
+  await page.click("#mode");
+  assert.equal(await page.locator("#md-view h1").textContent(), "見出し");
+  assert.equal(await page.locator("#md-view script, #md-view [onclick], #md-view a[href^=javascript]").count(), 0);
+  assert.equal(await page.evaluate(() => window.hit), undefined);
+  await page.screenshot({ path: root + "shots/md.png" });
+  await page.click("#mode");
+  assert.ok((await body(page).inputValue()).startsWith("# 見出し"));
+});
+
+await check("選択・コピー・貼り付け・文字サイズ", async (page) => {
+  await body(page).fill("abc");
+  await page.click("#select-all");
+  await page.click("#copy");
+  await page.waitForFunction(() => document.getElementById("toast").textContent.includes("コピーしました"));
+  await body(page).press("End");
+  await page.click("#paste");
+  await page.waitForFunction(() => document.getElementById("body").value === "abcabc");
+  await page.click("#undo");
+  assert.equal(await body(page).inputValue(), "abc");
+  await page.click("#larger");
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, d) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 200 - d, y: 300, id: 0 }, { x: 200 + d, y: 300, id: 1 }] });
+  await touch("touchStart", 50);
+  for (const d of [60, 70, 80, 90]) await touch("touchMove", d);
+  await touch("touchEnd");
+  const size = await body(page).evaluate((b) => parseFloat(getComputedStyle(b).fontSize));
+  assert.ok(size > 30, `文字サイズ ${size}`);
+  await page.reload();
+  assert.equal(await body(page).evaluate((b) => parseFloat(getComputedStyle(b).fontSize)), size);
+});
+
+await check("一覧・再編集・削除の取り消し", async (page) => {
+  await body(page).fill("1つ目");
+  await page.click("#list-open");
+  await page.click("#new");
+  await body(page).fill("2つ目");
+  await saved(page);
+  await page.click("#list-open");
+  await page.screenshot({ path: root + "shots/list.png" });
+  assert.equal(await page.locator("#memos li").count(), 2);
+  await page.locator("#memos .icon").last().click();
+  assert.equal(await page.locator("#memos li").count(), 1);
+  await page.click("#toast button");
+  await page.locator("#memos .open", { hasText: "1つ目" }).click();
+  assert.equal(await body(page).inputValue(), "1つ目");
+});
+
+await check("別の画面で同じメモを変更", async (page, { context }) => {
+  await body(page).fill("元");
+  await saved(page);
+  const other = await context.newPage();
+  await other.goto(base);
+  await other.locator("#body").fill("別画面");
+  await saved(other);
+  await page.waitForFunction(() => document.getElementById("body").value === "別画面"); // 未変更なら追従
+  await page.evaluate(() => { const b = document.getElementById("body"); b.value = "こちら"; b.dispatchEvent(new Event("input")); });
+  await other.evaluate(() => { const k = Object.keys(localStorage).find((x) => x.startsWith("textmemo:memo:")); const m = JSON.parse(localStorage[k]); localStorage[k] = JSON.stringify({ ...m, body: "割り込み", rev: "z" }); });
+  await page.click("#ask button >> nth=0");
+  await page.waitForFunction(() => Object.keys(localStorage).filter((k) => k.startsWith("textmemo:memo:")).length === 2);
+  assert.equal(await body(page).inputValue(), "こちら");
+});
+
+await check("容量不足でも内容は画面に残る", async (page) => {
+  await body(page).fill("大".repeat(6_000_000));
+  await page.waitForSelector("#alert:not([hidden])");
+  await page.screenshot({ path: root + "shots/quota.png" });
+  await body(page).fill("小さく");
+  await page.waitForSelector("#alert", { state: "hidden" });
+});
+
+await check("大きめのデータの速さ", async (page) => {
+  const rows = Array.from({ length: 5000 }, (_, i) => `${i},名前${i},東京都,1000`).join("\n");
+  let t = Date.now();
+  await load(page, "big.csv", rows);
+  await page.waitForSelector("#csv-view td");
+  console.log("      5,000行のCSVを開く", Date.now() - t, "ms");
+  await page.click("#mode");
+  await body(page).press("Control+End");
+  t = Date.now();
+  await page.keyboard.type("0123456789");
+  console.log("      本文", rows.length, "文字で10文字入力", Date.now() - t, "ms");
+});
+
+await check("PCの画面", async (page) => {
+  await load(page, "議事録.md", "# 打ち合わせ\n\n- 日程を決める\n- **資料**を送る\n");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: root + "shots/pc.png" });
+}, { viewport: { width: 1200, height: 760 } });
+
+await browser.close();
+server.close();
+console.log(failed ? `${failed}件失敗` : "すべて成功");
+process.exit(failed ? 1 : 0);
