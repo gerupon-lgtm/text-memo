@@ -1,6 +1,6 @@
 // 通信なしで起動するための控え。ファイルを変えて公開するときは VERSION も変える
 const PREFIX = "textmemo-";
-const VERSION = PREFIX + "0.1.0";
+const VERSION = PREFIX + "0.1.1";
 const FILES = [
   "./", "style.css", "manifest.webmanifest",
   "js/app.js", "js/csv.js", "js/files.js", "js/history.js", "js/search.js", "js/search-client.js", "js/search-worker.js", "js/store.js",

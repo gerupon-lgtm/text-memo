@@ -250,6 +250,22 @@ await check("大きめのデータの速さ", async (page) => {
   console.log("      本文", rows.length, "文字で10文字入力", Date.now() - t, "ms");
 });
 
+await check("下のボタンが横にはみ出さない", async (page) => {
+  for (const width of [320, 360, 375, 412, 600, 800, 915, 1100]) {
+    await page.setViewportSize({ width, height: 700 });
+    for (const type of ["txt", "md", "csv"]) {
+      await page.evaluate((t) => { const s = document.getElementById("type"); s.value = t; s.dispatchEvent(new Event("change")); }, type);
+      const bad = await page.evaluate(() => {
+        const bar = document.getElementById("tools");
+        const cut = [...bar.children].filter((b) => !b.hidden && (b.scrollWidth > b.clientWidth || b.getBoundingClientRect().right > innerWidth)).map((b) => b.textContent);
+        return bar.scrollWidth > bar.clientWidth ? ["横スクロール", ...cut] : cut;
+      });
+      assert.deepEqual(bad, [], `${width}px ${type}`);
+      if (width === 375 || width === 320) await page.locator("#tools").screenshot({ path: `${root}shots/tools-${width}-${type}.png` });
+    }
+  }
+});
+
 await check("PCの画面", async (page) => {
   await load(page, "議事録.md", "# 打ち合わせ\n\n- 日程を決める\n- **資料**を送る\n");
   await page.waitForTimeout(300);

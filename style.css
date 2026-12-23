@@ -82,9 +82,18 @@ mark { background: var(--mark); color: inherit; }
 #csv-view td textarea { display: block; width: 100%; min-width: 9em; min-height: 2.2em; padding: .35em .6em; border: 2px solid var(--deep); border-radius: 0; font: inherit; color: inherit; background: #fff; resize: none; outline: none; field-sizing: content; }
 #csv-view .more { margin: .75rem; }
 
-#tools { display: flex; gap: .375rem; padding: .375rem .5rem calc(.375rem + env(safe-area-inset-bottom)); overflow-x: auto; background: var(--ground); border-top: 1px solid var(--line); scrollbar-width: none; }
-#tools button { flex: none; }
-#mode { order: -1; position: sticky; left: 0; background: var(--deep); border-color: var(--deep); color: #fff; font-weight: 700; }
+/* 狭い画面では2段。上段に5つ、下段に残りを等幅で並べ、横スクロールを出さない */
+#editor-pane { container-type: inline-size; }
+#tools { display: grid; grid-template-columns: repeat(60, minmax(0, 1fr)); gap: .375rem 0; padding: .375rem .3125rem calc(.375rem + env(safe-area-inset-bottom)); background: var(--ground); border-top: 1px solid var(--line); }
+#tools button { grid-column: span 12; min-width: 0; margin: 0 .1875rem; padding: 0; font-size: min(1rem, 3.9cqi); }
+#tools :is(#search-open, #smaller, #larger) { grid-column: span 20; }
+#tools:has(#mode:not([hidden])) :is(#search-open, #smaller, #larger, #mode) { grid-column: span 15; }
+#mode { background: var(--deep); border-color: var(--deep); color: #fff; font-weight: 700; }
+@container (min-width: 760px) {
+  #tools { display: flex; }
+  #tools button { flex: none; padding: 0 .75rem; }
+  #mode { order: -1; }
+}
 
 #list { position: absolute; inset: 0; z-index: 5; display: none; flex-direction: column; padding-top: env(safe-area-inset-top); background: var(--ground); }
 .show-list #list { display: flex; }
