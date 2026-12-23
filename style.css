@@ -25,7 +25,13 @@ input, select { min-height: 44px; min-width: 0; padding: 0 .625rem; border: 1px 
 #app { position: fixed; inset: 0 0 auto; height: var(--app-height, 100dvh); display: flex; }
 #editor-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--paper); }
 header { display: flex; align-items: center; gap: .25rem; padding: env(safe-area-inset-top) .25rem 0; background: var(--ground); border-bottom: 1px solid var(--line); }
-#name { flex: 1; border-color: transparent; background: none; font-weight: 700; }
+.titles { flex: 1; min-width: 0; display: grid; }
+.app-name { padding: .3rem .625rem 0; font-size: .7rem; line-height: 1.2; }
+#name { width: 100%; border-color: transparent; background: none; font-weight: 700; }
+.app-name + #name { min-height: 34px; }
+.credit { padding: .625rem 1rem calc(.625rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); font-size: .8rem; }
+.credit a { color: inherit; }
+#menu .credit { padding: .625rem 0 0; text-align: center; }
 #status { font-size: .8rem; white-space: nowrap; }
 
 #alert { display: flex; align-items: center; gap: .5rem; padding: .5rem .75rem; background: var(--alert); color: #fff; }
@@ -108,7 +114,7 @@ mark { background: var(--mark); color: inherit; }
 .list-head h1 { flex: 1; margin: 0; font-size: 1.15rem; }
 .list-actions { display: flex; gap: .5rem; padding: .25rem 1rem .75rem; }
 .list-actions button { flex: 1 1 auto; padding: 0 .5rem; }
-#memos { flex: 1; margin: 0; padding: 0 0 env(safe-area-inset-bottom); list-style: none; overflow: auto; border-top: 1px solid var(--line); }
+#memos { flex: 1; margin: 0; padding: 0; list-style: none; overflow: auto; border-top: 1px solid var(--line); }
 #memos li { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
 #memos li.current { background: var(--soft); }
 #memos .open { flex: 1; min-width: 0; height: auto; padding: .625rem 0 .625rem 1rem; border: 0; background: none; text-align: left; }
@@ -138,5 +144,6 @@ dialog p { margin: 0; line-height: 1.6; }
 
 @media (min-width: 800px) {
   #list { position: static; display: flex; width: 18rem; border-right: 1px solid var(--line); }
-  #list-open, #list-close { display: none; }
+  #list-open, #list-close, .app-name { display: none; } /* 名前は左の一覧に出ている */
+  .app-name + #name { min-height: 44px; }
 }

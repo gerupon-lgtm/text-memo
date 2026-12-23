@@ -255,7 +255,7 @@ await check("整理：タップした行を子ごと動かす", async (page) => 
   await page.click("#arrange");
   assert.ok(await page.locator("#tools").isHidden());
   assert.equal(await body(page).evaluate((b) => b.inputMode), "none");
-  await page.touchscreen.tap(60, 44 + 14 + 15); // 1行目
+  await page.touchscreen.tap(60, (await body(page).boundingBox()).y + 14 + 15); // 1行目
   await page.waitForFunction(() => document.querySelector("#backdrop mark.block")?.textContent === "買い物\n  牛乳");
   assert.ok(await page.locator("#move-up").isDisabled());
   await page.click("#move-down");
@@ -360,6 +360,18 @@ await check("下のボタンが横にはみ出さない", async (page) => {
       if (width === 375 || width === 320) await page.locator("#tools").screenshot({ path: `${root}shots/tools-${width}-${type}.png` });
     }
   }
+});
+
+await check("アプリ名・版番号・クレジット", async (page) => {
+  assert.ok(await page.locator(".app-name").isVisible());
+  await page.screenshot({ path: root + "shots/name.png" });
+  await page.click("#menu-open");
+  assert.match(await page.locator("#menu .credit").textContent(), /ただのメモ v[\d.]+ ・ © 2026 SIKUMI LAB/);
+  await page.screenshot({ path: root + "shots/menu.png" });
+  await page.click("#menu-close");
+  await page.click("#list-open");
+  assert.ok(await page.locator("#list .credit").isVisible());
+  await page.screenshot({ path: root + "shots/list-credit.png" });
 });
 
 await check("PCの画面", async (page) => {

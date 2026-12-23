@@ -109,3 +109,10 @@ test("元に戻す", () => {
   h.redo();
   assert.equal(h.redo(), null);
 });
+
+test("画面の版番号とオフライン用の版番号が同じ", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const version = /PREFIX \+ "([\d.]+)"/.exec(await readFile(new URL("../sw.js", import.meta.url), "utf8"))[1];
+  const shown = (await readFile(new URL("../index.html", import.meta.url), "utf8")).match(/v\d+\.\d+\.\d+/g);
+  assert.deepEqual(shown, [`v${version}`, `v${version}`]);
+});

@@ -12,5 +12,5 @@
 
 - ビルドなしのESモジュール。`search.js` `files.js` `csv.js` `store.js` `history.js` `lines.js` `changes.js` は画面に触れない。画面は `app.js`
 - 保存データの形を変えるときは `store.js` の `VERSION` を上げ、古い形も読めるようにする
-- 公開するファイルを増減・変更したら `sw.js` の `FILES` と `VERSION` を直す
+- 公開するファイルを増減・変更したら `sw.js` の `FILES` と `VERSION` を直す。`index.html` に2か所ある版番号も同じにする（ずれると `npm test` が失敗する）
 - 完了前に `npm test` と `npm run e2e` を通す
