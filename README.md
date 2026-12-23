@@ -22,6 +22,6 @@ https://tadamemo.sikumilab.com/
 
 ## 公開するとき
 
-ファイルを変えたら `sw.js` の `VERSION` と、`index.html` の版番号（2か所）も変える。変えないと、利用者の端末に新しい版が届かない。
+ファイルを変えたら `sw.js` の `VERSION` と、`index.html` の版番号（3か所）も変える。変えないと、利用者の端末に新しい版が届かない。
 
 - 設計：`docs/design.md`　手順：`docs/plan.md`　同梱部品のライセンス：`vendor/`

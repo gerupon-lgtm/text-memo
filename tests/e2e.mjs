@@ -363,7 +363,21 @@ await check("下のボタンが横にはみ出さない", async (page) => {
 });
 
 await check("アプリ名・版番号・クレジット", async (page) => {
-  assert.ok(await page.locator(".app-name").isVisible());
+  assert.match(await page.locator("header .app-name").innerText(), /^ただのメモ v[\d.]+ ・ © 2026 SIKUMI LAB$/);
+  await page.fill("#name", "とても長いタイトルを付けたメモの表示を確かめる");
+  await saved(page);
+  for (const width of [320, 360, 375, 412]) {
+    await page.setViewportSize({ width, height: 860 });
+    const [end, limit] = await page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector("header .app-name"));
+      return [range.getBoundingClientRect().right, document.getElementById("menu-open").getBoundingClientRect().left];
+    });
+    assert.ok(end <= limit, `${width}px ${end} > ${limit}`);
+    const gap = await page.evaluate(() => document.getElementById("status").getBoundingClientRect().left - document.getElementById("name").getBoundingClientRect().right);
+    assert.ok(gap >= 0, `${width}px タイトルと保存済みが重なる ${gap}`);
+    if (width === 320) await page.screenshot({ path: root + "shots/name-320.png" });
+  }
   await page.screenshot({ path: root + "shots/name.png" });
   await page.click("#menu-open");
   assert.match(await page.locator("#menu .credit").textContent(), /ただのメモ v[\d.]+ ・ © 2026 SIKUMI LAB/);
