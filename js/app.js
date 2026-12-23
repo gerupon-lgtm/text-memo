@@ -4,6 +4,7 @@ import { SearchClient } from "./search-client.js";
 import { ENCODINGS, encodingLabel, decode, encode, defaultExt, splitFileName, memoTitle, fileNameOf } from "./files.js";
 import { parseCsv, formatCsv, columnName } from "./csv.js";
 import { blockRange, moveBlock, indentBlock, indentUnit } from "./lines.js";
+import { cancel, listChanges } from "./changes.js";
 import { marked } from "../vendor/marked.js";
 import DOMPurify from "../vendor/purify.js";
 
@@ -284,9 +285,9 @@ $("mode").onclick = () => {
 };
 
 /** 置換や貼り付けなど、アプリ側から本文を入れ替える */
-function setBody(text, caret) {
-  history.push(text, caret ?? 0, { from: mode === "text" ? body.selectionStart : undefined });
-  applyBody(text, caret);
+function setBody(text, caret, { label, cancels, caretEnd } = {}) {
+  history.push(text, caret ?? 0, { from: mode === "text" ? body.selectionStart : undefined, label, cancels });
+  applyBody(text, caret, caretEnd);
 }
 
 function applyBody(text, caret, caretEnd = caret) {
@@ -306,9 +307,13 @@ function applyBody(text, caret, caretEnd = caret) {
   runSearch({ soon: true });
 }
 
-body.addEventListener("input", () => {
+let converting = false; // 日本語の変換中は、間があいても1回分にまとめる
+body.addEventListener("compositionstart", () => (converting = false));
+body.addEventListener("compositionend", () => (converting = false));
+body.addEventListener("input", (e) => {
   memo.body = body.value;
-  history.push(memo.body, body.selectionEnd, { merge: true });
+  history.push(memo.body, body.selectionEnd, { merge: true, join: converting, label: "入力" });
+  converting = Boolean(e.isComposing);
   changed();
   if (arranging) markBlock();
   if (!$("search").hidden) {
@@ -436,7 +441,7 @@ function commitCell({ cancel = false } = {}) {
   if (td) td.textContent = table.rows[r][c] ?? "";
   if (!cancel && input.value !== before) {
     flushTable();
-    history.push(memo.body, 0);
+    history.push(memo.body, 0, { label: "セル" });
     changed();
     runSearch({ soon: true });
   }
@@ -489,7 +494,7 @@ $("paste").onclick = async () => {
   if (input.value !== value) return toast("途中で内容が変わりました。もう一度押してください");
   const next = value.slice(0, from) + text + value.slice(to);
   if (input === body) {
-    setBody(next, from + text.length);
+    setBody(next, from + text.length, { label: "貼り付け" });
     body.focus();
     reveal(from + text.length, from + text.length);
   } else if (input.isConnected) {
@@ -534,7 +539,7 @@ function markBlock({ follow = false } = {}) {
 function arrange(action, direction) {
   const result = arranged(action, direction);
   if (!result) return;
-  history.push(result.text, result.start, { from: body.selectionStart });
+  history.push(result.text, result.start, { from: body.selectionStart, label: action === "move" ? "移動" : "字下げ" });
   applyBody(result.text, result.start, result.end);
   if (arranging) markBlock({ follow: true });
   else reveal(result.start, result.start);
@@ -554,6 +559,81 @@ body.addEventListener("keydown", (e) => {
   if (e.altKey && !e.ctrlKey && direction) { e.preventDefault(); arrange("move", direction); }
   if (e.ctrlKey && (e.key === "]" || e.key === "[")) { e.preventDefault(); arrange("indent", e.key === "]" ? 1 : -1); }
 });
+
+/* ---------- 変更の一覧 ---------- */
+function openChanges() {
+  commitCell();
+  $("menu").close();
+  const changes = listChanges(history.items.slice(0, history.at + 1));
+  $("changes-note").textContent = changes.length
+    ? "選んだ変更だけを取り消します。その後の変更は残ります。メモを切り替えるかアプリを閉じると、一覧は消えます。"
+    : "このメモを開いてからの変更は、まだありません。";
+  const PART = 30;
+  const list = $("changes-list");
+  list.replaceChildren();
+  let shown = 0;
+  const more = () => {
+    const until = Math.min(shown + PART, changes.length);
+    for (; shown < until; shown++) list.append(changeItem(changes, changes.length - 1 - shown));
+    if (shown < changes.length) {
+      const button = el("button", { type: "button", className: "more", textContent: `前の変更を表示（残り${changes.length - shown}件）`, onclick: () => { button.parentNode.remove(); more(); } });
+      list.append(el("li", {}, button));
+    }
+  };
+  more();
+  $("changes").showModal();
+  list.scrollTop = 0;
+}
+
+const snippet = (text) => {
+  const flat = text.replace(/\n/g, "↵");
+  return flat.trim() ? (flat.length > 80 ? flat.slice(0, 80) + "…" : flat) : `（空白${[...text].length}文字）`;
+};
+
+function changeItem(changes, index) {
+  const { hunks, label, time, before, undone } = changes[index];
+  const first = hunks[0];
+  const line = before.slice(0, first.at).split("\n").length;
+  const when = new Date(time).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" });
+  const places = hunks.length > 1 && label !== "移動" ? `　${hunks.length}か所` : "";
+  const text = el("div");
+  const row = (kind, name, value) => value && text.append(el("p", { className: kind }, el("b", { textContent: name }), snippet(value)));
+  if (label === "移動") {
+    const moved = hunks.find((h) => h.added) ?? first;
+    row("", "動かした行", moved.added || moved.removed);
+  } else {
+    row("del", "消した", first.removed);
+    row("ins", "足した", first.added);
+  }
+  const button = el("button", { type: "button", textContent: undone ? "取り消し済み" : "取り消す", disabled: undone, onclick: () => cancelChange(changes, index) });
+  return el("li", {}, el("small", { textContent: `${when}　${label}　${line}行目${places}` }), text, button);
+}
+
+async function cancelChange(changes, index) {
+  const result = cancel(changes, index);
+  if (!result) {
+    const removed = changes[index].hunks.map((h) => h.removed).filter(Boolean).join("\n");
+    const copy = await ask("同じ場所が後から変わっているため、この変更だけを取り消せません。" + (removed ? "消した文字をコピーして、必要な所に貼り付けられます。" : "本文を直接直してください。"),
+      removed ? [["消した文字をコピー", true], ["閉じる", null]] : [["閉じる", null]]);
+    if (!copy) return;
+    try {
+      await navigator.clipboard.writeText(removed);
+      $("changes").close();
+      toast("消した文字をコピーしました");
+    } catch {
+      toast("コピーできませんでした");
+    }
+    return;
+  }
+  $("changes").close();
+  setBody(result.text, result.start, { label: "取り消し", cancels: changes[index].item, caretEnd: result.end });
+  if (arranging) markBlock({ follow: true });
+  else if (mode === "text") reveal(result.start, result.end, true);
+  toast("この変更だけを取り消しました", "元に戻す", () => step("undo"));
+}
+
+$("changes-open").onclick = openChanges;
+$("changes-close").onclick = () => $("changes").close();
 
 /* ---------- 文字の大きさ ---------- */
 let size = 18;
@@ -741,7 +821,7 @@ async function replaceMatches(only) {
     let n = 0;
     text = formatCsv({ ...table, rows: table.rows.map((row) => row.map(() => result.texts[n++])) });
   }
-  setBody(text, table ? undefined : only ? result.caret : Math.min(body.selectionStart, text.length));
+  setBody(text, table ? undefined : only ? result.caret : Math.min(body.selectionStart, text.length), { label: "置換" });
   // 1件ずつのときは、置き換えた文字の後ろから次を探す
   runSearch({ from: only ? { i: only.i, start: result.caret } : undefined });
   if (!only) toast(`${result.count.toLocaleString()}件を置き換えました`, "元に戻す", () => step("undo"));
@@ -888,7 +968,7 @@ $("encoding").onchange = () => {
   source.encoding = encoding;
   memo.eol = eol;
   $("menu").close();
-  setBody(text, 0);
+  setBody(text, 0, { label: "読み直し" });
   toast(`${encodingLabel(encoding)}で読み直しました`, "元に戻す", () => step("undo"));
 };
 

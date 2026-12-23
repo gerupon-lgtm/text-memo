@@ -293,6 +293,50 @@ await check("整理：長い文章でも画面が飛ばない", async (page) => 
   assert.ok(Math.abs((await y()) - 40000) < 700, String(await y()));
 });
 
+await check("変更の一覧：途中の変更だけ取り消す", async (page) => {
+  const type = (from, to) => body(page).evaluate((b, [f, t]) => { b.setRangeText(t, b.value.indexOf(f), b.value.indexOf(f) + f.length, "end"); b.dispatchEvent(new Event("input")); }, [from, to]);
+  const openList = async () => { await page.click("#menu-open"); await page.click("#changes-open"); };
+  await openList();
+  assert.ok((await page.locator("#changes-note").textContent()).includes("まだありません"));
+  await page.click("#changes-close");
+  await body(page).fill("赤い花\n青い空\n白い雲\n");
+  for (const [f, t] of [["赤い花", "花"], ["青い", "夜の"], ["白い雲", "白い雲と鳥"]]) { await page.waitForTimeout(750); await type(f, t); }
+  await openList();
+  assert.equal(await page.locator("#changes-list li").count(), 4);
+  await page.screenshot({ path: root + "shots/changes.png" });
+  await page.locator("#changes-list li").nth(2).locator("button").click(); // 3つ前
+  assert.equal(await body(page).inputValue(), "赤い花\n夜の空\n白い雲と鳥\n");
+  await openList();
+  assert.equal(await page.locator("#changes-list li").nth(3).locator("button").textContent(), "取り消し済み");
+  await page.click("#changes-close");
+  await page.click("#undo");
+  assert.equal(await body(page).inputValue(), "花\n夜の空\n白い雲と鳥\n");
+  await page.waitForTimeout(750);
+  await type("夜の空", "海"); // 同じ場所を書き直す
+  await openList();
+  await page.locator("#changes-list li").nth(2).locator("button").click();
+  await page.click("#ask button >> nth=0");
+  await page.waitForFunction(() => document.getElementById("toast").textContent.includes("コピーしました"));
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "青い");
+  assert.equal(await body(page).inputValue(), "花\n海\n白い雲と鳥\n");
+});
+
+await check("変更の一覧：日本語の変換は1件・CSVのセルも取り消せる", async (page) => {
+  const cdp = await page.context().newCDPSession(page);
+  await body(page).focus();
+  for (const text of ["か", "かい", "かいぎ", "会議"]) { await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }); await page.waitForTimeout(800); }
+  await cdp.send("Input.insertText", { text: "会議" });
+  assert.equal(await body(page).inputValue(), "会議");
+  await page.click("#undo");
+  assert.equal(await body(page).inputValue(), "");
+  await load(page, "a.csv", "a,b\n1,2\n");
+  for (const [n, v] of [[2, "5"], [3, "7"]]) { await page.locator("#csv-view td").nth(n).click(); await page.keyboard.type(v); await page.keyboard.press("Escape").catch(() => {}); await page.locator("#csv-view td").nth(n).click(); await page.keyboard.type(v); await page.keyboard.press("Enter"); }
+  await page.click("#menu-open");
+  await page.click("#changes-open");
+  await page.locator("#changes-list li").nth(1).locator("button").click();
+  assert.deepEqual(await page.locator("#csv-view td").allTextContents(), ["a", "b", "1", "27"]);
+});
+
 await check("下のボタンが横にはみ出さない", async (page) => {
   for (const width of [320, 360, 375, 412, 600, 800, 915, 1100]) {
     await page.setViewportSize({ width, height: 700 });

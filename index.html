@@ -88,10 +88,16 @@
       <option value="csv">CSV（表）</option>
     </select>
   </label>
+  <button id="changes-open" type="button">変更の一覧</button>
   <button id="overwrite" type="button">開いたファイルに上書き保存</button>
   <button id="save-as" type="button">ファイルに保存</button>
   <label id="encoding-row">文字化けしたら選び直す<select id="encoding"></select></label>
   <button id="menu-close" type="button">閉じる</button>
+</dialog>
+<dialog id="changes" aria-labelledby="changes-title">
+  <div class="changes-head"><h2 id="changes-title">変更の一覧</h2><button id="changes-close" class="icon" type="button" aria-label="閉じる">×</button></div>
+  <p id="changes-note"></p>
+  <ol id="changes-list"></ol>
 </dialog>
 <dialog id="ask"><p></p><div></div></dialog>
 <div id="toast" role="status" hidden><span></span><button type="button"></button></div>
