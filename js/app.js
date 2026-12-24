@@ -282,6 +282,11 @@ function renderMarkdown() {
   const html = marked.parse(memo.body, { gfm: true, breaks: true });
   $("md-view").innerHTML = DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "button", "select", "textarea"], FORBID_ATTR: ["style", "class"], SANITIZE_NAMED_PROPS: true });
   for (const a of $("md-view").querySelectorAll("a[href]")) Object.assign(a, { target: "_blank", rel: "noopener noreferrer" });
+  // 表：短い項目は折り返さず、長い文には読める幅を持たせる
+  for (const cell of $("md-view").querySelectorAll("th, td")) {
+    const length = cell.textContent.trim().length;
+    cell.className = length <= 12 ? "short" : length > 16 ? "long" : "";
+  }
 }
 
 $("mode").onclick = () => {

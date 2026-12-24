@@ -398,6 +398,25 @@ async function tapCode(page, needle, offset = 0) {
   await page.touchscreen.tap(...box);
 }
 
+await check("マークダウン：幅と文字サイズに追従し、表が詰まらない", async (page) => {
+  await load(page, "表.md", "文章".repeat(200) + "\n\n|顧問先|対応|備考|予定|\n|-|-|-|-|\n|架空クリニック|" + "資料の確認と聞き取り。".repeat(3) + "|" + "紙で届くため読み取りが必要。".repeat(3) + "|1月15日 10時|\n");
+  await page.click("#mode");
+  const measure = async (width, size) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.evaluate((s) => document.documentElement.style.setProperty("--size", s + "px"), size);
+    return page.evaluate(() => {
+      const view = document.getElementById("md-view");
+      const table = view.querySelector("table");
+      const cells = [...view.querySelectorAll("td")];
+      return { p: view.querySelector("p").offsetWidth, table: table.offsetWidth, long: cells[1].offsetWidth, short: cells[0].offsetHeight < parseFloat(getComputedStyle(cells[0]).fontSize) * 3.5 || cells[0].getClientRects().length && getComputedStyle(cells[0]).whiteSpace === "nowrap", overflow: view.scrollWidth > view.clientWidth };
+    });
+  };
+  const [phone, small, wide, big] = [await measure(412, 18), await measure(1100, 18), await measure(1900, 18), await measure(1900, 28)];
+  for (const m of [phone, small, wide, big]) assert.ok(!m.overflow && m.short && m.long >= 200, JSON.stringify(m));
+  assert.ok(small.p < wide.p && wide.p < big.p, "文章の幅が広がる");
+  assert.ok(wide.table > wide.p, "表は文章より広く使う");
+});
+
 await check("コード：色分け・行番号・カッコの対応", async (page) => {
   await load(page, "total.js", SAMPLE);
   await page.waitForSelector("#code-view .ln");

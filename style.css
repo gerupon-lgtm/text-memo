@@ -63,7 +63,9 @@ mark { background: var(--mark); color: inherit; }
 
 #md-view, #csv-view, #code-view { position: absolute; inset: 0; overflow: auto; font-size: var(--size); touch-action: pan-x pan-y; }
 #md-view { padding: .875rem 1rem 4rem; line-height: 1.75; overflow-wrap: anywhere; user-select: text; }
-#md-view > * { max-width: 46rem; }
+/* 幅の上限は文字サイズに比例させる。文章は1行が長くなりすぎない所まで、表とコードはさらに広く */
+#md-view > * { max-width: calc(var(--size) * 56); }
+#md-view > :is(table, pre) { max-width: min(100%, calc(var(--size) * 100)); }
 #md-view h1, #md-view h2, #md-view h3 { line-height: 1.35; margin: 1.4em 0 .5em; }
 #md-view > :first-child { margin-top: 0; }
 #md-view h1 { font-size: 1.6em; } #md-view h2 { font-size: 1.3em; padding-bottom: .2em; border-bottom: 1px solid var(--line); } #md-view h3 { font-size: 1.12em; }
@@ -74,8 +76,11 @@ mark { background: var(--mark); color: inherit; }
 #md-view code { font-family: ui-monospace, Consolas, monospace; font-size: .92em; }
 #md-view :not(pre) > code { padding: .1em .3em; background: var(--soft); border-radius: .25em; }
 #md-view blockquote { margin-inline: 0; padding-left: 1em; border-left: 3px solid var(--deep); }
-#md-view table { display: block; overflow: auto; border-collapse: collapse; }
-#md-view :is(th, td) { padding: .4em .7em; border: 1px solid var(--line); }
+#md-view table { display: block; margin: 1.2em 0; width: fit-content; overflow: auto; border-collapse: collapse; overflow-wrap: break-word; }
+#md-view :is(th, td) { min-width: 3.5em; padding: .5em .9em; border: 1px solid var(--line); vertical-align: top; }
+#md-view th:not([align]) { text-align: start; }
+#md-view .short { white-space: nowrap; }
+#md-view .long { min-width: 13em; }
 #md-view th { background: var(--soft); }
 
 /* コード */
