@@ -16,7 +16,7 @@ const newId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 export function newMemo(fields = {}) {
-  return { v: VERSION, id: newId(), rev: "", name: "", type: "txt", ext: "txt", eol: "\n", body: "", createdAt: "", updatedAt: "", ...fields };
+  return { v: VERSION, id: newId(), rev: "", name: "", type: "txt", ext: "txt", enc: "", eol: "", body: "", createdAt: "", updatedAt: "", ...fields };
 }
 
 export const memoKey = (id) => PREFIX + id;

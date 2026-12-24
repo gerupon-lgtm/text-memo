@@ -134,7 +134,7 @@ await check("5・6 CSV：文字コード、表、往復、セルの修正", asyn
   assert.deepEqual(await page.locator("#csv-view td").allTextContents(), ["日本", "a,b", "c\nd", 'e"f', "1", "2", "3", "4"]);
   let file = await download(page);
   assert.equal(file.name, "売上.csv");
-  assert.equal(file.data.toString("utf8"), '\ufeff日本,"a,b","c\r\nd","e""f"\r\n1,2,3,4\r\n');
+  assert.deepEqual(file.data, sjis); // 元の文字コードと改行のまま
   await page.locator("#csv-view td").nth(4).click();
   await page.keyboard.type("0,");
   await page.keyboard.press("Enter");
@@ -495,7 +495,44 @@ await check("コード：字下げを整えて、1回で戻す。言語も変え
   const file = await download(page);
   assert.equal(file.name, "flat.py");
   await load(page, "a.ps1", "Write-Host 'あ'\n");
-  assert.equal((await download(page)).data.toString("utf8"), "\ufeffWrite-Host 'あ'\n");
+  assert.equal((await download(page)).data.toString("utf8"), "Write-Host 'あ'\n"); // BOMなしで開いたものは、BOMなしのまま
+});
+
+await check("文字コードと改行を選んで保存", async (page) => {
+  await load(page, "a.txt", "あ〜\nい😀\n");
+  await page.click("#menu-open");
+  assert.equal(await page.locator("#save-encoding").inputValue(), "utf-8");
+  assert.equal(await page.locator("#save-encoding option").count(), 3);
+  await page.selectOption("#save-encoding", "shift_jis");
+  await page.selectOption("#save-eol", "crlf");
+  await page.evaluate(() => (document.getElementById("toast").hidden = true));
+  await page.screenshot({ path: root + "shots/format.png" });
+  await page.click("#save-as");
+  await page.waitForSelector("#ask[open]");
+  assert.match(await page.locator("#ask p").textContent(), /Shift_JISにない文字があります（2種類、最初は1行目）。〜 😀/);
+  await page.screenshot({ path: root + "shots/format-ask.png" });
+  const [d] = await Promise.all([page.waitForEvent("download"), page.click("#ask button >> nth=1")]);
+  assert.equal(new TextDecoder("shift_jis").decode(await readFile(await d.path())), "あ～\r\nい?\r\n");
+  assert.equal(await body(page).inputValue(), "あ〜\nい😀\n"); // メモの本文は変わらない
+  await saved(page);
+  await page.reload();
+  await page.click("#menu-open");
+  assert.equal(await page.locator("#save-encoding").inputValue(), "shift_jis"); // 選んだ形式は残る
+  await page.click("#save-as");
+  await page.click("#ask button >> nth=2"); // やめる
+  await page.click("#menu-open");
+  await page.click("#save-as");
+  const [u] = await Promise.all([page.waitForEvent("download"), page.click("#ask button >> nth=0")]);
+  assert.equal((await readFile(await u.path())).toString("utf8"), "あ〜\r\nい😀\r\n");
+});
+
+await check("バッチファイルは、日本語を足してもWindowsで読める形で保存する", async (page) => {
+  await load(page, "run.bat", "@echo off\r\necho hello\r\n");
+  await page.click("#mode");
+  await body(page).press("Control+End");
+  await page.keyboard.insertText("echo 表示");
+  const { data } = await download(page);
+  assert.equal(new TextDecoder("shift_jis").decode(data), "@echo off\r\necho hello\r\necho 表示");
 });
 
 await check("コード：危ない文字があっても、ただの文字として出す", async (page) => {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findAll, replaceIn } from "../js/search.js";
-import { decode, encode, splitFileName, fileNameOf } from "../js/files.js";
+import { decode, encode, saveFormat, splitFileName, fileNameOf } from "../js/files.js";
 import { parseCsv, formatCsv, columnName } from "../js/csv.js";
 import { Store, newMemo, ConflictError, memoKey } from "../js/store.js";
 import { History } from "../js/history.js";
@@ -39,11 +39,34 @@ test("1か所だけ置換（前後の文脈も効く）", () => {
 
 test("文字コードの判別と保存", () => {
   const sjis = Uint8Array.from([0x93, 0xfa, 0x96, 0x7b, 0x0d, 0x0a, 0x31]);
-  assert.deepEqual(decode(sjis), { encoding: "shift_jis", eol: "\r\n", text: "日本\n1" });
-  const csv = encode({ text: "日,1\n", type: "csv", eol: "\r\n" });
-  assert.deepEqual([...csv.slice(0, 3)], [0xef, 0xbb, 0xbf]);
-  assert.deepEqual(decode(csv), { encoding: "utf-8", eol: "\r\n", text: "日,1\n" });
-  assert.equal(encode({ text: "a", type: "md", eol: "\n" }).length, 1);
+  assert.deepEqual(decode(sjis), { encoding: "shift_jis", format: "shift_jis", eol: "\r\n", text: "日本\n1" });
+  // どの形式も、開いて保存すると元のバイト列に戻る
+  const text = "日本語①㈱髙﨑～－ｱﾞ\\~ソ能表\n纊\n";
+  for (const enc of ["utf-8", "utf-8-bom", "shift_jis", "utf-16le"])
+    for (const eol of ["\n", "\r\n"]) {
+      const { bytes, missing } = encode(text, { enc, eol });
+      assert.deepEqual(missing, [], enc);
+      const back = decode(bytes);
+      assert.deepEqual([back.format, back.eol, back.text], [enc, eol, text]);
+    }
+  assert.equal(decode(encode("日本語ｱ能", { enc: "euc-jp", eol: "\n" }).bytes, "euc-jp").text, "日本語ｱ能");
+  assert.deepEqual([...encode("髙ソ", { enc: "shift_jis", eol: "\n" }).bytes], [0xfb, 0xfc, 0x83, 0x5c]); // Windowsと同じ並び
+});
+test("書けない文字は知らせ、選んだときだけ置きかえる", () => {
+  const f = { enc: "shift_jis", eol: "\n" };
+  assert.deepEqual(encode("a😀b〜か\u3099😀", f).missing, ["😀", "〜"]);
+  assert.equal(decode(encode("a😀b〜か\u3099❤\ufe0f", f, { substitute: true }).bytes, "shift_jis").text, "a?b～が?");
+});
+test("保存の標準：元の形式、なければ種類ごと", () => {
+  const f = (o) => { const { enc, eol } = saveFormat({ type: "txt", ext: "txt", body: "あ", ...o }); return [enc, eol === "\n" ? "lf" : "crlf"].join(); };
+  assert.equal(f({}), "utf-8,lf");
+  assert.equal(f({ type: "csv", ext: "csv" }), "utf-8-bom,lf");
+  assert.equal(f({ type: "csv", ext: "csv", enc: "shift_jis", eol: "\r\n" }), "shift_jis,crlf");
+  assert.equal(f({ type: "code", ext: "bat" }), "shift_jis,crlf");
+  assert.equal(f({ type: "code", ext: "ps1" }), "utf-8-bom,lf");
+  assert.equal(f({ type: "code", ext: "ps1", enc: "utf-8" }), "utf-8,lf");
+  assert.equal(f({ type: "csv", ext: "csv", enc: "ascii", body: "a,b" }), "utf-8,lf"); // 英数字だけなら目印を足さない
+  assert.equal(f({ type: "code", ext: "bat", enc: "ascii" }), "shift_jis,crlf"); // 後から日本語を足しても文字化けしない
 });
 test("ファイル名", () => {
   assert.deepEqual(splitFileName("a.b.MD"), { name: "a.b", ext: "md", type: "md" });

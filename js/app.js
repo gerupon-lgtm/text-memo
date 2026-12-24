@@ -1,7 +1,7 @@
 import { Store, ConflictError, newMemo, memoKey } from "./store.js";
 import { History } from "./history.js";
 import { SearchClient } from "./search-client.js";
-import { ENCODINGS, encodingLabel, decode, encode, defaultExt, splitFileName, memoTitle, fileNameOf } from "./files.js";
+import { ENCODINGS, SAVE_ENCODINGS, encodingLabel, decode, encode, saveFormat, hasAlike, defaultExt, splitFileName, memoTitle, fileNameOf } from "./files.js";
 import { parseCsv, formatCsv, columnName } from "./csv.js";
 import { blockRange, moveBlock, indentBlock, indentUnit } from "./lines.js";
 import { LANGUAGES, COLOR_LIMIT, languageOf, analyze, pairAt, outerPair, indentNewline, alignCloser, reindent, canReindent } from "./code.js";
@@ -37,7 +37,7 @@ let table = null;    // 表表示中のデータ {rows, delimiter, tail, stale, 
 let cell = null;     // 編集中のセル {r, c, input, before, rowBefore}
 let arranging = false; // 整理中（行の並べ替え）
 let lastDeleted = null;
-const files = new Map(); // メモID → 開いた元ファイル {bytes, encoding, handle, modified}。画面を閉じるまで有効
+const files = new Map(); // メモID → 開いた元ファイル {bytes, encoding, enc, handle, modified}。画面を閉じるまで有効
 
 /* ---------- お知らせ ---------- */
 let toastTimer;
@@ -1138,11 +1138,11 @@ $("hits-toggle").onclick = () => {
 /* ---------- ファイル ---------- */
 async function importFile(file, handle) {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const { text, eol, encoding } = decode(bytes);
+  const { text, eol, encoding, format } = decode(bytes);
   if (text.includes("\0")) return toast(`「${file.name}」は文字のファイルではないため、開けません`);
   if (!leave()) return;
-  const next = newMemo({ ...splitFileName(file.name), eol, body: text });
-  files.set(next.id, { bytes, encoding, handle, modified: file.lastModified });
+  const next = newMemo({ ...splitFileName(file.name), enc: format, eol, body: text });
+  files.set(next.id, { bytes, encoding, enc: saveFormat(next).enc, handle, modified: file.lastModified });
   show(next);
   dirty = true;
   saveNow();
@@ -1172,23 +1172,40 @@ addEventListener("drop", async (e) => {
   for (const file of [...e.dataTransfer.files]) await importFile(file).catch(() => toast("ファイルを開けませんでした"));
 });
 
-const fileBytes = () => {
+/** 保存する中身を作る。書けない文字があれば、どうするかを尋ねる。やめるなら null */
+async function fileBytes() {
   commitCell();
   flushTable();
-  return encode({ text: memo.body, type: memo.type, eol: memo.eol, ext: memo.ext });
-};
+  const format = saveFormat(memo);
+  const { bytes, missing } = encode(memo.body, format);
+  if (!missing.length) return bytes;
+  const shown = missing.filter((c) => /[^\s\u200b-\u200d\ufe00-\ufe0f]/.test(c));
+  const line = memo.body.slice(0, memo.body.indexOf(missing[0])).split("\n").length;
+  const label = encodingLabel(format.enc);
+  const alike = missing.every(hasAlike);
+  const answer = await ask(
+    `${label}にない文字があります（${missing.length}種類、最初は${line}行目）。${shown.slice(0, 12).join(" ")}${shown.length > 12 ? " など" : ""}`,
+    [["UTF-8に変えて保存する", "utf-8"], [alike ? "見た目が同じ文字に替えて保存する" : "似た文字か「?」に替えて保存する", "substitute"], ["やめる", null]],
+  );
+  if (!answer) return null;
+  if (answer === "substitute") return encode(memo.body, format, { substitute: true }).bytes; // メモの本文は変えない
+  memo.enc = "utf-8";
+  changed();
+  return encode(memo.body, saveFormat(memo)).bytes;
+}
 
 async function writeTo(handle, bytes) {
   const stream = await handle.createWritable();
   await stream.write(bytes);
   await stream.close();
-  files.set(memo.id, { bytes: null, encoding: "utf-8", handle, modified: (await handle.getFile()).lastModified });
-  toast(`「${handle.name}」に保存しました`);
+  files.set(memo.id, { bytes: null, enc: saveFormat(memo).enc, handle, modified: (await handle.getFile()).lastModified });
+  toast(`「${handle.name}」に保存しました（${encodingLabel(saveFormat(memo).enc)}）`);
 }
 
 $("save-as").onclick = async () => {
   $("menu").close();
-  const bytes = fileBytes();
+  const bytes = await fileBytes();
+  if (!bytes) return;
   const name = fileNameOf(memo);
   if (window.showSaveFilePicker) {
     try {
@@ -1203,18 +1220,19 @@ $("save-as").onclick = async () => {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  const was = files.get(memo.id)?.encoding ?? "utf-8";
-  toast(`「${name}」として書き出しました${was === "utf-8" ? "" : `。文字コードは${encodingLabel(was)}からUTF-8に変わっています`}`);
+  toast(`「${name}」として書き出しました（${encodingLabel(saveFormat(memo).enc)}）`);
 };
 $("alert-save").onclick = () => $("save-as").click();
 
 $("overwrite").onclick = async () => {
   $("menu").close();
   const source = files.get(memo.id);
-  const bytes = fileBytes();
+  const bytes = await fileBytes();
+  if (!bytes) return;
   try {
     const notes = [];
-    if (source.encoding !== "utf-8") notes.push(`元の文字コードは${encodingLabel(source.encoding)}ですが、UTF-8に変わります。`);
+    const { enc } = saveFormat(memo);
+    if (source.enc !== enc) notes.push(`文字コードが${encodingLabel(source.enc)}から${encodingLabel(enc)}に変わります。`);
     if ((await source.handle.getFile()).lastModified !== source.modified) notes.push("開いた後に、ほかのアプリでこのファイルが変更されています。");
     if (notes.length && !(await ask(`${notes.join("")}「${source.handle.name}」に上書きしますか？`, [["上書きする", true], ["やめる", null]]))) return;
     await writeTo(source.handle, bytes);
@@ -1231,6 +1249,7 @@ $("menu-open").onclick = () => {
   $("encoding-row").hidden = !source?.bytes;
   if (source) $("encoding").value = source.encoding;
   codeRows();
+  formatRows();
   $("menu").showModal();
 };
 function codeRows() {
@@ -1245,6 +1264,21 @@ $("language").onchange = () => {
   renderBody();
   changed();
   codeRows();
+  formatRows();
+};
+function formatRows() {
+  const { enc, eol } = saveFormat(memo);
+  $("save-encoding").replaceChildren(...SAVE_ENCODINGS.filter(([value], i) => i < 3 || value === enc).map(([value, textContent]) => el("option", { value, textContent })));
+  $("save-encoding").value = enc;
+  $("save-eol").value = eol === "\n" ? "lf" : "crlf";
+}
+$("save-encoding").onchange = () => {
+  memo.enc = $("save-encoding").value;
+  changed();
+};
+$("save-eol").onchange = () => {
+  memo.eol = $("save-eol").value === "lf" ? "\n" : "\r\n";
+  changed();
 };
 $("menu-close").onclick = () => $("menu").close();
 $("type").onchange = () => {
@@ -1256,14 +1290,17 @@ $("type").onchange = () => {
   renderBody();
   changed();
   codeRows();
+  formatRows();
   runSearch();
 };
 $("encoding").append(...ENCODINGS.map(([value, textContent]) => el("option", { value, textContent })));
 $("encoding").onchange = () => {
   const source = files.get(memo.id);
-  const { text, eol, encoding } = decode(source.bytes, $("encoding").value);
+  const { text, eol, encoding, format } = decode(source.bytes, $("encoding").value);
   source.encoding = encoding;
+  memo.enc = format;
   memo.eol = eol;
+  source.enc = saveFormat({ ...memo, body: text }).enc;
   $("menu").close();
   setBody(text, 0, { label: "読み直し" });
   toast(`${encodingLabel(encoding)}で読み直しました`, "元に戻す", () => step("undo"));
