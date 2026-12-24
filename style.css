@@ -29,6 +29,7 @@ header { display: flex; align-items: center; gap: .25rem; padding: env(safe-area
 .app-name { padding: .3rem 0 0 .625rem; font-size: min(.7rem, 3cqi); line-height: 1.2; white-space: nowrap; }
 #name { width: 100%; border-color: transparent; background: none; font-weight: 700; }
 .app-name + #name { min-height: 34px; }
+@container (max-width: 399px) { #new-here { align-self: flex-end; min-height: 34px; } } /* 上の行のクレジットを避ける */
 .credit { padding: .625rem 1rem calc(.625rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); font-size: .8rem; }
 .credit a { color: inherit; }
 #menu .credit { padding: .625rem 0 0; text-align: center; }

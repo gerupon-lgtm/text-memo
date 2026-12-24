@@ -206,6 +206,7 @@ function openMemo(id) {
 
 function createMemo() {
   if (!leave()) return;
+  if (!$("search").hidden) $("search-close").click();
   show(newMemo());
   toggleList(false);
   body.focus();
@@ -1307,7 +1308,7 @@ $("encoding").onchange = () => {
 };
 
 /* ---------- 起動 ---------- */
-$("new").onclick = createMemo;
+for (const id of ["new", "new-here"]) $(id).onclick = createMemo;
 $("list-open").onclick = () => { commitCell(); saveNow(); renderList(); toggleList(true); };
 $("list-close").onclick = () => toggleList(false);
 

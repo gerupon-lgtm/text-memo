@@ -214,6 +214,36 @@ await check("一覧・再編集・削除の取り消し", async (page) => {
   assert.equal(await body(page).inputValue(), "1つ目");
 });
 
+await check("編集画面から新しいメモを作る", async (page) => {
+  await body(page).fill("書きかけ");
+  await page.click("#search-open");
+  await page.click("#new-here"); // 0.3秒の自動保存を待たずに押す
+  assert.equal(await body(page).inputValue(), "");
+  assert.ok(await page.locator("#search").isHidden());
+  assert.equal(await page.evaluate(() => document.activeElement.id), "body"); // すぐ書き始められる
+  await page.click("#new-here"); // 空のまま続けて押しても、空のメモは増えない
+  await page.keyboard.type("2つ目");
+  await saved(page);
+  await page.click("#list-open");
+  assert.deepEqual((await page.locator("#memos strong").allTextContents()).sort(), ["2つ目", "書きかけ"].sort());
+});
+
+await check("編集画面の「＋」：表と整理の途中でも内容を失わない", async (page) => {
+  await load(page, "a.csv", "x,y\n1,2\n");
+  await page.locator("#csv-view td").nth(3).click();
+  await page.keyboard.type("9");
+  await page.click("#new-here");
+  assert.ok(await body(page).isVisible());
+  await page.keyboard.type("あ");
+  await page.click("#arrange");
+  await page.click("#new-here");
+  assert.ok(await page.locator("#tools").isVisible());
+  assert.equal(await body(page).evaluate((b) => b.inputMode), "");
+  await page.click("#list-open");
+  await page.locator("#memos .open", { hasText: "CSV" }).click();
+  assert.equal(await page.locator("#csv-view td").nth(3).textContent(), "29");
+});
+
 await check("別の画面で同じメモを変更", async (page, { context }) => {
   await body(page).fill("元");
   await saved(page);
@@ -573,15 +603,19 @@ await check("アプリ名・版番号・クレジット", async (page) => {
   await saved(page);
   for (const width of [320, 360, 375, 412]) {
     await page.setViewportSize({ width, height: 860 });
-    const [end, limit] = await page.evaluate(() => {
+    const hit = await page.evaluate(() => {
       const range = document.createRange();
       range.selectNodeContents(document.querySelector("header .app-name"));
-      return [range.getBoundingClientRect().right, document.getElementById("menu-open").getBoundingClientRect().left];
+      const a = range.getBoundingClientRect();
+      return ["new-here", "menu-open"].filter((id) => {
+        const b = document.getElementById(id).getBoundingClientRect();
+        return a.right > b.left && a.bottom > b.top + 1;
+      });
     });
-    assert.ok(end <= limit, `${width}px ${end} > ${limit}`);
+    assert.deepEqual(hit, [], `${width}px クレジットとボタンが重なる`);
     const gap = await page.evaluate(() => document.getElementById("status").getBoundingClientRect().left - document.getElementById("name").getBoundingClientRect().right);
     assert.ok(gap >= 0, `${width}px タイトルと保存済みが重なる ${gap}`);
-    if (width === 320) await page.screenshot({ path: root + "shots/name-320.png" });
+    await page.screenshot({ path: `${root}shots/name-${width}.png` });
   }
   await page.screenshot({ path: root + "shots/name.png" });
   await page.click("#menu-open");
