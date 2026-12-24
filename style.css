@@ -61,7 +61,7 @@ mark { background: var(--mark); color: inherit; }
 #backdrop mark { color: transparent; box-shadow: 0 0 0 2px var(--mark); border-radius: 2px; }
 #backdrop mark.block { background: #dbe1e6; box-shadow: 0 0 0 2px #dbe1e6; }
 
-#md-view, #csv-view { position: absolute; inset: 0; overflow: auto; font-size: var(--size); touch-action: pan-x pan-y; }
+#md-view, #csv-view, #code-view { position: absolute; inset: 0; overflow: auto; font-size: var(--size); touch-action: pan-x pan-y; }
 #md-view { padding: .875rem 1rem 4rem; line-height: 1.75; overflow-wrap: anywhere; user-select: text; }
 #md-view > * { max-width: 46rem; }
 #md-view h1, #md-view h2, #md-view h3 { line-height: 1.35; margin: 1.4em 0 .5em; }
@@ -77,6 +77,32 @@ mark { background: var(--mark); color: inherit; }
 #md-view table { display: block; overflow: auto; border-collapse: collapse; }
 #md-view :is(th, td) { padding: .4em .7em; border: 1px solid var(--line); }
 #md-view th { background: var(--soft); }
+
+/* コード */
+#text-view.code :is(#body, #backdrop), #code-view { font-family: ui-monospace, "Cascadia Mono", Consolas, "Roboto Mono", "BIZ UDGothic", monospace; font-size: calc(var(--size) * .85); line-height: 1.6; }
+#code-view { tab-size: 4; cursor: text; }
+#code-view .chunk { white-space: pre; content-visibility: auto; }
+#code-view .ln::before {
+  content: attr(data-n); position: sticky; left: 0; display: inline-block; width: calc(var(--digits) * 1ch + 1.1em);
+  margin-right: .6em; padding-right: .5em; text-align: right; color: #6b747b; background: var(--ground);
+  border-right: 1px solid var(--line); user-select: none; -webkit-user-select: none;
+}
+#code-view .ln.in::before { color: var(--ink); background: #ffe3d8; border-right-color: var(--spot); }
+#code-view .hljs-comment, #code-view .hljs-quote { color: #66707a; }
+#code-view :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name, .hljs-doctag, .hljs-section) { color: #1b5fae; font-weight: 700; }
+#code-view :is(.hljs-string, .hljs-regexp, .hljs-char, .hljs-addition) { color: #146c3c; }
+#code-view :is(.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link) { color: #a3410f; }
+#code-view :is(.hljs-title, .hljs-built_in, .hljs-type, .hljs-selector-class, .hljs-selector-id) { color: #7a5200; }
+#code-view :is(.hljs-attr, .hljs-attribute, .hljs-property, .hljs-variable, .hljs-template-variable, .hljs-meta, .hljs-selector-attr, .hljs-selector-pseudo) { color: #0b6a78; }
+#code-view .hljs-deletion { color: var(--alert); }
+#code-view .b0 { color: #c2410c; } #code-view .b1 { color: #1d6fb8; } #code-view .b2 { color: #15803d; } #code-view .b3 { color: #946200; }
+#code-view :is(.b0, .b1, .b2, .b3) { font-weight: 700; }
+#code-view .bad { color: #fff; background: var(--alert); font-weight: 700; }
+::highlight(pair) { background: var(--mark); color: var(--ink); }
+::highlight(found) { background: var(--mark); color: var(--ink); }
+#pair { display: flex; align-items: center; gap: .375rem; padding: .25rem .5rem; background: var(--soft); border-top: 1px solid var(--line); }
+#pair span { flex: 1; min-width: 0; font-size: .85rem; line-height: 1.35; overflow-wrap: anywhere; }
+#pair button { min-height: 40px; padding: 0 .5rem; font-size: .9rem; }
 
 #csv-view table { border-collapse: separate; border-spacing: 0; }
 #csv-view :is(th, td) { border: solid var(--line); border-width: 0 1px 1px 0; }
@@ -139,7 +165,7 @@ dialog p { margin: 0; line-height: 1.6; }
 #changes-list .del b { color: var(--alert); }
 #changes-list .ins b { color: var(--ink); }
 #changes-list .more { width: 100%; grid-column: 1 / -1; }
-#toast { position: fixed; z-index: 20; left: 50%; bottom: calc(100dvh - var(--app-height, 100dvh) + 5rem); translate: -50% 0; display: flex; align-items: center; gap: .5rem; width: max-content; max-width: calc(100vw - 2rem); padding: .5rem .875rem; border-radius: .5rem; background: var(--ink); color: #fff; }
+#toast { position: fixed; z-index: 20; left: 50%; bottom: calc(100dvh - var(--app-height, 100dvh) + 10.5rem); translate: -50% 0; display: flex; align-items: center; gap: .5rem; width: max-content; max-width: calc(100vw - 2rem); padding: .5rem .875rem; border-radius: .5rem; background: var(--ink); color: #fff; }
 #toast button { border-color: #fff; background: none; }
 
 @media (min-width: 800px) {

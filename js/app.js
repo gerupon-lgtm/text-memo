@@ -4,6 +4,7 @@ import { SearchClient } from "./search-client.js";
 import { ENCODINGS, encodingLabel, decode, encode, defaultExt, splitFileName, memoTitle, fileNameOf } from "./files.js";
 import { parseCsv, formatCsv, columnName } from "./csv.js";
 import { blockRange, moveBlock, indentBlock, indentUnit } from "./lines.js";
+import { LANGUAGES, COLOR_LIMIT, languageOf, analyze, pairAt, outerPair, indentNewline, alignCloser, reindent, canReindent } from "./code.js";
 import { cancel, listChanges } from "./changes.js";
 import { marked } from "../vendor/marked.js";
 import DOMPurify from "../vendor/purify.js";
@@ -153,12 +154,13 @@ function show(next, { keepMode = false } = {}) {
   setArranging(false);
   cell = null;
   table = null;
-  memo = next;
+  // 色分けに対応する前に開いたコードも、コードとして扱う
+  memo = next.type === "txt" && languageOf(next.ext) ? { ...next, type: "code" } : next;
   history = new History(memo.body);
   dirty = false;
   $("name").value = memo.name;
   $("status").textContent = "";
-  if (!keepMode) mode = memo.type === "csv" && memo.body ? "view" : "text";
+  if (!keepMode) mode = ["csv", "code"].includes(memo.type) && memo.body ? "view" : "text";
   store.setSettings({ last: memo.id });
   renderBody();
   body.scrollTop = 0;
@@ -251,21 +253,26 @@ function renderBody() {
     table = { ...parsed, stale: false, shown: 0, cols: 0 };
   }
   $("text-view").hidden = view;
+  $("text-view").classList.toggle("code", memo.type === "code");
+  $("code-view").hidden = !(view && memo.type === "code");
   $("md-view").hidden = !(view && memo.type === "md");
   $("csv-view").hidden = !(view && memo.type === "csv");
   if (!view && body.value !== memo.body) body.value = memo.body;
   if (view && memo.type === "md") renderMarkdown();
   if (table) renderTable();
+  if (view && memo.type === "code") renderCode();
+  else $("code-view").replaceChildren();
   $("mode").hidden = !hasView();
   $("arrange").hidden = view;
   if (view) setArranging(false);
   $("mode").textContent = view ? (memo.type === "csv" ? "文字で編集" : "編集") : memo.type === "csv" ? "表" : "表示";
   $("backdrop").replaceChildren();
   updateButtons();
+  setPair(null);
 }
 
 function updateButtons() {
-  const preview = mode === "view" && memo.type === "md";
+  const preview = mode === "view" && memo.type !== "csv";
   for (const id of ["undo", "arrange-undo"]) $(id).disabled = !history.canUndo;
   for (const id of ["redo", "arrange-redo"]) $(id).disabled = !history.canRedo;
   $("paste").disabled = preview;
@@ -279,8 +286,14 @@ function renderMarkdown() {
 
 $("mode").onclick = () => {
   commitCell();
+  const place = memo.type === "code" ? codePlace() : null;
   mode = mode === "view" ? "text" : "view";
   renderBody();
+  // コードは、見ていた場所のまま切り替える
+  if (place !== null && mode === "text") {
+    body.setSelectionRange(place, place);
+    reveal(place, place);
+  } else if (place !== null) showRange(place, place);
   runSearch();
 };
 
@@ -295,9 +308,10 @@ function applyBody(text, caret, caretEnd = caret) {
   if (table) table.stale = false;
   memo.body = text;
   if (mode === "view") {
-    const { scrollTop, scrollLeft } = $("csv-view");
+    const box = memo.type === "code" ? $("code-view") : $("csv-view");
+    const { scrollTop, scrollLeft } = box;
     renderBody();
-    $("csv-view").scrollTo(scrollLeft, scrollTop);
+    box.scrollTo(scrollLeft, scrollTop);
   } else {
     body.value = text;
     body.scrollTop = scroll;
@@ -311,11 +325,13 @@ let converting = false; // 日本語の変換中は、間があいても1回分�
 body.addEventListener("compositionstart", () => (converting = false));
 body.addEventListener("compositionend", () => (converting = false));
 body.addEventListener("input", (e) => {
+  autoIndent(e);
   memo.body = body.value;
   history.push(memo.body, body.selectionEnd, { merge: true, join: converting, label: "入力" });
   converting = Boolean(e.isComposing);
   changed();
   if (arranging) markBlock();
+  else if (memo.type === "code") $("backdrop").replaceChildren(); // 古い位置の色を残さない
   if (!$("search").hidden) {
     $("backdrop").replaceChildren();
     runSearch({ soon: true });
@@ -358,6 +374,257 @@ function reveal(start, end, mark = false, className = "") {
 }
 const syncBackdrop = () => ($("backdrop").style.transform = `translateY(${-body.scrollTop}px)`);
 body.addEventListener("scroll", syncBackdrop, { passive: true });
+
+/* ---------- コード ---------- */
+const language = () => (memo.type === "code" ? languageOf(memo.ext) : null);
+const EDIT_LIMIT = 100_000; // 編集中にカッコの対応を調べる上限（文字数）
+let code = null; // 表示中のコード {lines, starts, at}。at は最後に触った位置
+let pair = null;
+let lonelyAt = -1;
+
+/** 改行で字下げを引き継ぎ、行頭の閉じカッコは開いた行にそろえる */
+function autoIndent(e) {
+  if (e.isComposing || arranging || !e.inputType?.startsWith("insert")) return;
+  const caret = body.selectionStart;
+  const text = body.value;
+  const typed = text[caret - 1];
+  const single = text.slice(0, caret - 1) === memo.body.slice(0, caret - 1) && !/Paste|Drop|Replacement/.test(e.inputType);
+  let result = null;
+  if (typed === "\n" && (/^insert(LineBreak|Paragraph)$/.test(e.inputType) || single)) result = indentNewline(text, caret, language(), indentUnit(text, memo.type));
+  else if (single && text.length <= EDIT_LIMIT) result = alignCloser(text, caret, language());
+  if (!result) return;
+  const from = Math.min(caret, result.text.lastIndexOf("\n", result.caret - 1) + 1);
+  const scroll = body.scrollTop;
+  body.setRangeText(result.text.slice(from), from, text.length);
+  body.setSelectionRange(result.caret, result.caret);
+  body.scrollTop = scroll;
+}
+
+const escapeHtml = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+
+function renderCode() {
+  const text = memo.body;
+  const { segments, pairs, lonely } = analyze(text, language());
+  const paint = new Map();
+  for (const p of pairs) if (!p.open.tag) for (const m of [p.open, p.close]) paint.set(m.at, `b${p.depth % 4}`);
+  for (const m of lonely) if (m.tag === undefined) paint.set(m.at, "bad");
+  const wrap = (part, cls) => (cls ? `<span class="${cls}">${escapeHtml(part)}</span>` : escapeHtml(part));
+  const lines = [""];
+  for (const { start, end, cls } of segments) {
+    let from = start;
+    const flush = (to) => { if (to > from) lines[lines.length - 1] += wrap(text.slice(from, to), cls); };
+    for (let i = start; i < end; i++) {
+      if (text[i] === "\n") {
+        flush(i);
+        lines[lines.length - 1] += "\n";
+        lines.push("");
+        from = i + 1;
+      } else if (paint.has(i)) {
+        flush(i);
+        lines[lines.length - 1] += wrap(text[i], paint.get(i));
+        from = i + 1;
+      }
+    }
+    flush(end);
+  }
+  const SIZE = 100;
+  let html = "";
+  for (let i = 0; i < lines.length; i += SIZE) {
+    const part = lines.slice(i, i + SIZE);
+    html += `<div class="chunk" style="contain-intrinsic-block-size:auto ${part.length * 1.6}em">${part.map((l, k) => `<span class="ln" data-n="${i + k + 1}">${l}</span>`).join("")}</div>`;
+  }
+  const box = $("code-view");
+  // 全角は2文字分として一番長い行を測り、横に動かせる幅を決めておく
+  const width = text.split("\n").reduce((n, l) => Math.max(n, l.length + (l.match(/[^\x00-\xff]/g)?.length ?? 0) + (l.match(/\t/g)?.length ?? 0) * 3), 0);
+  box.style.setProperty("--digits", String(lines.length).length);
+  box.innerHTML = `<div style="width:max-content;min-width:max(100%, calc(${width + String(lines.length).length}ch + 3em));padding-bottom:40vh">${html}</div>`;
+  const nodes = [...box.querySelectorAll(".ln")];
+  const starts = [];
+  lines.reduce((at, _, i) => { nodes[i].index = i; starts.push(at); const next = text.indexOf("\n", at); return next < 0 ? text.length : next + 1; }, 0);
+  code = { lines: nodes, starts, at: null };
+  lonelyAt = -1;
+  if (text.length > COLOR_LIMIT) toast("大きなファイルのため、色分けせずに表示しています");
+}
+
+const lineAt = (offset) => {
+  let [a, b] = [0, code.starts.length - 1];
+  while (a < b) {
+    const m = (a + b + 1) >> 1;
+    if (code.starts[m] <= offset) a = m;
+    else b = m - 1;
+  }
+  return a;
+};
+
+function rangeOf(start, end) {
+  const range = document.createRange();
+  const place = (offset, method) => {
+    const i = lineAt(offset);
+    let left = offset - code.starts[i];
+    const walker = document.createTreeWalker(code.lines[i], NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    if (!node) return range[method](code.lines[i], 0);
+    while (left > node.length) {
+      const next = walker.nextNode();
+      if (!next) { left = node.length; break; }
+      left -= node.length;
+      node = next;
+    }
+    range[method](node, left);
+  };
+  place(start, "setStart");
+  place(end, "setEnd");
+  return range;
+}
+
+const paintRanges = (name, ranges) => {
+  if (!globalThis.Highlight || !CSS.highlights) return;
+  if (ranges.length) CSS.highlights.set(name, new Highlight(...ranges));
+  else CSS.highlights.delete(name);
+};
+
+/** 表示中のコードを、その範囲が見える所まで動かす */
+function showRange(start, end) {
+  const box = $("code-view");
+  const node = code.lines[lineAt(start)];
+  const view = box.getBoundingClientRect();
+  const row = node.getBoundingClientRect();
+  if (row.top < view.top + 8 || row.bottom > view.bottom - 24) node.scrollIntoView({ block: "center", inline: "nearest" });
+  const spot = rangeOf(start, end).getBoundingClientRect();
+  const gutter = parseFloat(getComputedStyle(node, "::before").width) + 24;
+  if (spot.width && (spot.left < view.left + gutter || spot.right > view.right - 8)) box.scrollLeft += spot.left - view.left - gutter - 24;
+  code.at = start;
+}
+
+/** 切り替えたときに合わせる位置。最後に触った所が見えていなければ、画面の一番上の行 */
+function codePlace() {
+  if (mode === "text") return body.selectionStart;
+  const view = $("code-view").getBoundingClientRect();
+  if (code.at !== null) {
+    const { top, bottom } = code.lines[lineAt(code.at)].getBoundingClientRect();
+    if (bottom > view.top && top < view.bottom) return code.at;
+  }
+  const index = code.lines.findIndex((l) => l.getBoundingClientRect().bottom > view.top + 4);
+  return code.starts[Math.max(0, index)];
+}
+
+/** 画面上の位置を、本文での位置に直す。行の外なら null */
+function offsetOf(node, offset) {
+  const line = (node?.nodeType === 1 ? node : node?.parentElement)?.closest(".ln");
+  if (!line) return null;
+  const before = document.createRange();
+  before.setStart(line, 0);
+  before.setEnd(node, offset);
+  return code.starts[line.index] + String(before).length;
+}
+
+/** 選んだ範囲のコードを、元の文章から正確に取り出す */
+function pickedCode() {
+  if (mode !== "view" || memo.type !== "code") return null;
+  const selection = getSelection();
+  if (selection.isCollapsed || !selection.rangeCount) return "";
+  const range = selection.getRangeAt(0);
+  if (range.startContainer === $("code-view")) return memo.body; // 全選択
+  const [start, end] = [offsetOf(range.startContainer, range.startOffset), offsetOf(range.endContainer, range.endOffset)];
+  return start === null || end === null ? null : memo.body.slice(start, end);
+}
+
+const lineNumber = (offset) => memo.body.slice(0, offset).split("\n").length;
+
+/** カッコの対を示す。null なら、閉じ忘れか使い方の案内を出す */
+function setPair(next, { note } = {}) {
+  pair = next;
+  const bar = $("pair");
+  const text = memo.type === "code" && memo.body.length <= (mode === "view" ? COLOR_LIMIT : EDIT_LIMIT) && language();
+  bar.hidden = !text || arranging || !(mode === "view" || pair);
+  const view = mode === "view" && memo.type === "code" && code;
+  if (view) {
+    for (const l of code.lines) l.classList.remove("in");
+    paintRanges("pair", pair ? [rangeOf(pair.open.at, pair.open.end), rangeOf(pair.close.at, pair.close.end)] : []);
+  }
+  if (bar.hidden) return;
+  const { lonely, suspect } = analyze(memo.body, language());
+  for (const id of ["pair-open", "pair-close", "pair-outer"]) $(id).hidden = !pair;
+  $("pair-lonely").hidden = Boolean(pair) || !lonely.length;
+  const label = bar.querySelector("span");
+  if (pair) {
+    const [a, b] = [lineNumber(pair.open.at), lineNumber(pair.close.at)];
+    label.textContent = a === b ? `${pair.open.name} 〜 ${pair.close.name}　${a}行` : `${pair.open.name} ${a}行 〜 ${pair.close.name} ${b}行`;
+    $("pair-outer").disabled = !outerPair(analyze(memo.body, language()), pair);
+    if (view && a !== b) for (let i = a - 1; i < b; i++) code.lines[i].classList.add("in");
+  } else if (note) label.textContent = note;
+  else if (lonely.length) {
+    const m = lonely[0];
+    label.textContent = `${m.open ? "閉じていない" : "相手のない"} ${m.name}　${lineNumber(m.at)}行${lonely.length > 1 ? `（全${lonely.length}か所）` : ""}${suspect ? `。抜けは${lineNumber(suspect.at)}行の ${suspect.name} の後かも` : ""}`;
+  } else label.textContent = "カッコの中をタップすると、対になる位置を示します";
+}
+
+/** 編集中：カッコの対に色を付ける */
+function markPair() {
+  if (!memo || mode !== "text" || !language() || arranging || !$("search").hidden || memo.body.length > EDIT_LIMIT) return;
+  const next = body.selectionStart === body.selectionEnd ? pairAt(analyze(memo.body, language()), body.selectionStart) : null;
+  setPair(next);
+  if (!next) return $("backdrop").replaceChildren();
+  const text = memo.body;
+  const mark = (m) => el("mark", { textContent: text.slice(m.at, m.end) });
+  $("backdrop").style.width = body.clientWidth + "px";
+  $("backdrop").replaceChildren(text.slice(0, next.open.at), mark(next.open), text.slice(next.open.end, next.close.at), mark(next.close), text.slice(next.close.end) + "\u200b");
+  syncBackdrop();
+}
+let pairTimer;
+document.addEventListener("selectionchange", () => {
+  if (memo?.type !== "code" || mode !== "text" || document.activeElement !== body) return;
+  clearTimeout(pairTimer);
+  pairTimer = setTimeout(markPair, 150);
+});
+
+$("code-view").addEventListener("click", (e) => {
+  if (String(getSelection())) return; // 文字を選んでいる最中は動かさない
+  const point = document.caretPositionFromPoint?.(e.clientX, e.clientY);
+  const range = point ? null : document.caretRangeFromPoint?.(e.clientX, e.clientY);
+  const offset = offsetOf(point?.offsetNode ?? range?.startContainer, point?.offset ?? range?.startOffset);
+  if (offset === null) return;
+  code.at = offset;
+  const next = pairAt(analyze(memo.body, language()), offset);
+  setPair(next, { note: next ? undefined : "ここを囲むカッコはありません" });
+});
+
+function goToMark(m) {
+  if (mode === "view") return showRange(m.at, m.end);
+  body.setSelectionRange(m.at, m.at);
+  reveal(m.at, m.end);
+  markPair();
+}
+$("pair").addEventListener("mousedown", (e) => e.preventDefault());
+$("pair-open").onclick = () => goToMark(pair.open);
+$("pair-close").onclick = () => goToMark(pair.close);
+$("pair-outer").onclick = () => {
+  const next = outerPair(analyze(memo.body, language()), pair);
+  if (!next) return;
+  if (mode === "view") {
+    setPair(next);
+    showRange(next.open.at, next.open.end);
+  } else goToMark(next.open);
+};
+$("pair-lonely").onclick = () => {
+  // 抜けていそうな所があれば先に、その後は相手のないカッコを順に見せる
+  const { lonely, suspect } = analyze(memo.body, language());
+  const spots = suspect ? [suspect, ...lonely] : lonely;
+  lonelyAt = (lonelyAt + 1) % spots.length;
+  goToMark(spots[lonelyAt]);
+  if (mode === "view") paintRanges("pair", [rangeOf(spots[lonelyAt].at, spots[lonelyAt].end)]);
+};
+
+$("reindent").onclick = async () => {
+  $("menu").close();
+  const lang = language();
+  const { lonely } = analyze(memo.body, lang);
+  if (lonely.length && !(await ask(`対になっていないカッコが${lonely.length}か所あります（最初は${lineNumber(lonely[0].at)}行の ${lonely[0].name}）。そこから後ろの字下げがずれるおそれがあります。`, [["それでも整える", true], ["やめる", null]]))) return;
+  const next = reindent(memo.body, lang, indentUnit(memo.body, "txt"));
+  if (next === memo.body) return toast("字下げはすでに整っています");
+  setBody(next, mode === "text" ? Math.min(body.selectionStart, next.length) : undefined, { label: "字下げ" });
+  toast("字下げを整えました", "元に戻す", () => step("undo"));
+};
 
 /* ---------- 表 ---------- */
 const PAGE = 300;
@@ -462,14 +729,14 @@ $("undo").onclick = () => step("undo");
 $("redo").onclick = () => step("redo");
 $("select-all").onclick = () => {
   if (cell) return cell.input.select();
-  if (mode === "view") return getSelection().selectAllChildren(memo.type === "md" ? $("md-view") : $("csv-view").querySelector("tbody"));
+  if (mode === "view") return getSelection().selectAllChildren(memo.type === "code" ? $("code-view") : memo.type === "md" ? $("md-view") : $("csv-view").querySelector("tbody"));
   body.focus();
   body.setSelectionRange(0, body.value.length);
 };
 $("copy").onclick = async () => {
   const input = cell?.input ?? (mode === "text" ? body : null);
   flushTable();
-  let text = input ? input.value.slice(input.selectionStart, input.selectionEnd) : String(getSelection());
+  let text = input ? input.value.slice(input.selectionStart, input.selectionEnd) : pickedCode() ?? String(getSelection());
   const whole = !text;
   if (whole) text = input ? input.value : memo.body;
   if (!text) return toast("コピーする内容がありません");
@@ -508,7 +775,10 @@ $("paste").onclick = async () => {
 function setArranging(on) {
   if (on === arranging) return;
   arranging = on;
-  if (on) $("search-close").click();
+  if (on) {
+    $("search-close").click();
+    $("pair").hidden = true;
+  }
   $("tools").hidden = on;
   $("arrange-tools").hidden = !on;
   body.blur(); // 変換中の文字を確定し、キーボードの出し入れを切り替える
@@ -629,6 +899,7 @@ async function cancelChange(changes, index) {
   setBody(result.text, result.start, { label: "取り消し", cancels: changes[index].item, caretEnd: result.end });
   if (arranging) markBlock({ follow: true });
   else if (mode === "text") reveal(result.start, result.end, true);
+  else if (memo.type === "code") showRange(result.start, result.end);
   toast("この変更だけを取り消しました", "元に戻す", () => step("undo"));
 }
 
@@ -644,6 +915,7 @@ function setSize(value, { keep = true } = {}) {
   body.scrollTop = ratio * body.scrollHeight;
   $("backdrop").replaceChildren();
   if (arranging) markBlock();
+  markPair();
   if (keep) store.setSettings({ size: Math.round(size) });
 }
 $("smaller").onclick = () => setSize(Math.round(size) - 2);
@@ -695,6 +967,7 @@ function openSearch() {
 }
 
 function clearMarks() {
+  paintRanges("found", []);
   $("backdrop").replaceChildren();
   for (const td of $("csv-view").querySelectorAll(".found")) td.classList.remove("found");
 }
@@ -723,7 +996,7 @@ async function runSearch({ soon = false, from } = {}) {
     const result = await searcher.run({ op: "find", texts: sources(), query: q });
     if (turn !== searchTurn) return;
     found = result;
-    const at = from ?? { i: 0, start: mode === "text" ? body.selectionStart : 0 };
+    const at = from ?? { i: 0, start: mode === "text" ? body.selectionStart : memo.type === "code" ? codePlace() : 0 };
     const near = found.matches.findIndex((m) => m.i > at.i || (m.i === at.i && m.start >= at.start));
     if (found.matches.length && !soon) goTo(Math.max(near, 0));
     else current = near - 1;
@@ -758,6 +1031,9 @@ function goTo(index) {
     const td = cellAt(r, c);
     td.classList.add("found");
     td.scrollIntoView({ block: "center", inline: "nearest" });
+  } else if (mode === "view") {
+    showRange(m.start, m.end);
+    paintRanges("found", [rangeOf(m.start, m.end)]);
   } else {
     body.setSelectionRange(m.start, m.end);
     reveal(m.start, m.end, true);
@@ -894,7 +1170,7 @@ addEventListener("drop", async (e) => {
 const fileBytes = () => {
   commitCell();
   flushTable();
-  return encode({ text: memo.body, type: memo.type, eol: memo.eol });
+  return encode({ text: memo.body, type: memo.type, eol: memo.eol, ext: memo.ext });
 };
 
 async function writeTo(handle, bytes) {
@@ -916,13 +1192,14 @@ $("save-as").onclick = async () => {
       if (error.name === "AbortError") return;
     }
   }
-  const url = URL.createObjectURL(new Blob([bytes], { type: { md: "text/markdown", csv: "text/csv" }[memo.type] ?? "text/plain" }));
+  const url = URL.createObjectURL(new Blob([bytes], { type: { md: "text/markdown", csv: "text/csv", code: "application/octet-stream" }[memo.type] ?? "text/plain" }));
   const link = el("a", { href: url, download: name });
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  toast(`「${name}」として書き出しました`);
+  const was = files.get(memo.id)?.encoding ?? "utf-8";
+  toast(`「${name}」として書き出しました${was === "utf-8" ? "" : `。文字コードは${encodingLabel(was)}からUTF-8に変わっています`}`);
 };
 $("alert-save").onclick = () => $("save-as").click();
 
@@ -948,7 +1225,21 @@ $("menu-open").onclick = () => {
   $("overwrite").hidden = !source?.handle?.createWritable;
   $("encoding-row").hidden = !source?.bytes;
   if (source) $("encoding").value = source.encoding;
+  codeRows();
   $("menu").showModal();
+};
+function codeRows() {
+  const lang = language();
+  $("language-row").hidden = memo.type !== "code";
+  $("language").value = lang ?? "";
+  $("reindent").hidden = !canReindent(lang) || !memo.body || analyze(memo.body, lang).jsx || memo.body.length > COLOR_LIMIT;
+}
+$("language").append(...LANGUAGES.map(({ id, label }) => el("option", { value: id, textContent: label })));
+$("language").onchange = () => {
+  memo.ext = LANGUAGES.find(({ id }) => id === $("language").value).exts[0];
+  renderBody();
+  changed();
+  codeRows();
 };
 $("menu-close").onclick = () => $("menu").close();
 $("type").onchange = () => {
@@ -956,9 +1247,10 @@ $("type").onchange = () => {
   table = null;
   memo.type = $("type").value;
   memo.ext = defaultExt[memo.type];
-  mode = memo.type === "txt" ? "text" : "view";
+  mode = memo.type === "txt" || (memo.type === "code" && !memo.body) ? "text" : "view";
   renderBody();
   changed();
+  codeRows();
   runSearch();
 };
 $("encoding").append(...ENCODINGS.map(([value, textContent]) => el("option", { value, textContent })));

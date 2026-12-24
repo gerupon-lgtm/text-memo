@@ -23,13 +23,13 @@
       <button id="open" type="button">ファイルを開く</button>
     </div>
     <ul id="memos"></ul>
-    <footer class="credit">v0.4.2 ・ © 2026 <a href="https://sikumilab.com/" target="_blank" rel="noopener">SIKUMI LAB</a></footer>
+    <footer class="credit">v0.5.0 ・ © 2026 <a href="https://sikumilab.com/" target="_blank" rel="noopener">SIKUMI LAB</a></footer>
   </aside>
   <main id="editor-pane">
     <header>
       <button id="list-open" class="icon" type="button" aria-label="メモの一覧">☰</button>
       <div class="titles">
-      <span class="app-name"><b>ただのメモ</b> v0.4.2 ・ © 2026 SIKUMI LAB</span>
+      <span class="app-name"><b>ただのメモ</b> v0.5.0 ・ © 2026 SIKUMI LAB</span>
       <input id="name" type="text" aria-label="タイトル" placeholder="無題" autocomplete="off" enterkeyhint="done">
       </div>
       <span id="status" role="status"></span>
@@ -60,6 +60,14 @@
       <div id="text-view"><div id="backdrop" aria-hidden="true"></div><textarea id="body" aria-label="本文" placeholder="ここに書く" autocomplete="off" spellcheck="false"></textarea></div>
       <article id="md-view" hidden></article>
       <div id="csv-view" hidden></div>
+      <div id="code-view" hidden></div>
+    </div>
+    <div id="pair" aria-label="カッコの対応" hidden>
+      <span role="status"></span>
+      <button id="pair-open" type="button">始まり</button>
+      <button id="pair-close" type="button">終わり</button>
+      <button id="pair-outer" type="button">外側</button>
+      <button id="pair-lonely" type="button">見る</button>
     </div>
     <nav id="tools" aria-label="編集">
       <button id="undo" type="button">元に戻す</button>
@@ -90,14 +98,17 @@
       <option value="txt">テキスト</option>
       <option value="md">マークダウン</option>
       <option value="csv">CSV（表）</option>
+      <option value="code">プログラムコード</option>
     </select>
   </label>
+  <label id="language-row">言語<select id="language"></select></label>
+  <button id="reindent" type="button">字下げを整える</button>
   <button id="changes-open" type="button">変更の一覧</button>
   <button id="overwrite" type="button">開いたファイルに上書き保存</button>
   <button id="save-as" type="button">ファイルに保存</button>
   <label id="encoding-row">文字化けしたら選び直す<select id="encoding"></select></label>
   <button id="menu-close" type="button">閉じる</button>
-  <footer class="credit"><strong>ただのメモ</strong> v0.4.2 ・ © 2026 <a href="https://sikumilab.com/" target="_blank" rel="noopener">SIKUMI LAB</a></footer>
+  <footer class="credit"><strong>ただのメモ</strong> v0.5.0 ・ © 2026 <a href="https://sikumilab.com/" target="_blank" rel="noopener">SIKUMI LAB</a></footer>
 </dialog>
 <dialog id="changes" aria-labelledby="changes-title">
   <div class="changes-head"><h2 id="changes-title">変更の一覧</h2><button id="changes-close" class="icon" type="button" aria-label="閉じる">×</button></div>

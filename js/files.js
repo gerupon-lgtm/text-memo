@@ -1,5 +1,7 @@
 // ファイルの中身と、アプリ内の文章との変換
 
+import { languageOf } from "./code.js";
+
 export const ENCODINGS = [
   ["utf-8", "UTF-8"],
   ["shift_jis", "Shift_JIS"],
@@ -30,18 +32,21 @@ function detect(b) {
   }
 }
 
-export function encode({ text, type, eol }) {
+/** Excelと、Windows標準のPowerShellは、目印（BOM）がないと日本語を文字化けさせる */
+const needsBom = (type, ext) => type === "csv" || /^ps[md]?1$/.test(ext);
+
+export function encode({ text, type, eol, ext }) {
   const body = eol === "\r\n" ? text.replace(/\n/g, "\r\n") : text;
-  return new TextEncoder().encode((type === "csv" ? "\ufeff" : "") + body);
+  return new TextEncoder().encode((needsBom(type, ext) ? "\ufeff" : "") + body);
 }
 
-export const defaultExt = { txt: "txt", md: "md", csv: "csv" };
+export const defaultExt = { txt: "txt", md: "md", csv: "csv", code: "js" };
 
 export function splitFileName(fileName) {
   const m = /^(.+)\.([^.]+)$/.exec(fileName);
   const name = m ? m[1] : fileName;
   const ext = m ? m[2].toLowerCase() : "txt";
-  const type = ["md", "markdown"].includes(ext) ? "md" : ["csv", "tsv"].includes(ext) ? "csv" : "txt";
+  const type = ["md", "markdown"].includes(ext) ? "md" : ["csv", "tsv"].includes(ext) ? "csv" : languageOf(ext) ? "code" : "txt";
   return { name, ext, type };
 }
 

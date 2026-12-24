@@ -340,7 +340,7 @@ await check("変更の一覧：日本語の変換は1件・CSVのセルも取り
 await check("下のボタンが横にはみ出さない", async (page) => {
   for (const width of [320, 360, 375, 412, 600, 800, 915, 1100]) {
     await page.setViewportSize({ width, height: 700 });
-    for (const type of ["txt", "md", "csv"]) {
+    for (const type of ["txt", "md", "csv", "code"]) {
       await page.evaluate((t) => { const s = document.getElementById("type"); s.value = t; s.dispatchEvent(new Event("change")); }, type);
       const measure = (arranging) => page.evaluate((arranging) => {
         const bar = document.getElementById(arranging ? "arrange-tools" : "tools");
@@ -348,7 +348,7 @@ await check("下のボタンが横にはみ出さない", async (page) => {
         return bar.scrollWidth > bar.clientWidth ? ["横スクロール", ...cut] : cut;
       }, arranging);
       assert.deepEqual(await measure(false), [], `${width}px ${type}`);
-      if (type !== "txt") {
+      if (await page.locator("#arrange").isHidden()) {
         await page.click("#mode");
         assert.deepEqual(await measure(false), [], `${width}px ${type} 切り替え後`);
         if (width === 375) await page.locator("#tools").screenshot({ path: `${root}shots/tools-375-${type}-text.png` });
@@ -360,6 +360,155 @@ await check("下のボタンが横にはみ出さない", async (page) => {
       if (width === 375 || width === 320) await page.locator("#tools").screenshot({ path: `${root}shots/tools-${width}-${type}.png` });
     }
   }
+});
+
+const SAMPLE = `// 合計を求める
+function total(items, { tax = 0.1 } = {}) {
+  let sum = 0;
+  for (const item of items) {
+    if (item.price > 0 && !item.free) {
+      sum += item.price * (item.count ?? 1);
+    } else {
+      console.log("対象外", item.name, "(無料)");
+    }
+  }
+  return Math.round(sum * (1 + tax));
+}
+`;
+const pairText = (page) => page.locator("#pair span").textContent();
+/** 表示中のコードの、その文字の上をタップする */
+async function tapCode(page, needle, offset = 0) {
+  const box = await page.evaluate(([n, o]) => {
+    const text = [...document.querySelectorAll("#code-view .ln")];
+    for (const line of text) {
+      const at = line.textContent.indexOf(n);
+      if (at < 0) continue;
+      line.scrollIntoView({ block: "nearest" });
+      let left = at + o;
+      const w = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      let node = w.nextNode();
+      while (left >= node.length) { left -= node.length; node = w.nextNode(); }
+      const r = document.createRange();
+      r.setStart(node, left);
+      r.setEnd(node, left + 1);
+      const b = r.getBoundingClientRect();
+      return [b.x + b.width / 3, b.y + b.height / 2];
+    }
+  }, [needle, offset]);
+  await page.touchscreen.tap(...box);
+}
+
+await check("コード：色分け・行番号・カッコの対応", async (page) => {
+  await load(page, "total.js", SAMPLE);
+  await page.waitForSelector("#code-view .ln");
+  assert.equal(await page.locator("#code-view").evaluate((n) => n.textContent), SAMPLE);
+  assert.ok((await page.locator("#code-view .hljs-keyword").count()) >= 5);
+  assert.match(await pairText(page), /カッコの中をタップ/);
+  await tapCode(page, "sum += item");
+  assert.equal(await pairText(page), "{ 5行 〜 } 7行");
+  assert.equal(await page.locator("#code-view .ln.in").count(), 3);
+  await page.screenshot({ path: root + "shots/code.png" });
+  await page.click("#pair-outer");
+  assert.equal(await pairText(page), "{ 4行 〜 } 10行");
+  await tapCode(page, "(無料)", 1);
+  assert.equal(await pairText(page), "( 〜 )　8行"); // 文字列の中のカッコは数えず、console.log( ) を示す
+  await page.click("#select-all");
+  await page.click("#copy");
+  await page.waitForFunction(() => document.getElementById("toast").textContent.includes("コピーしました"));
+  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r/g, ""), SAMPLE); // 行番号は入らない
+  await page.evaluate(() => { const l = document.querySelectorAll("#code-view .ln"); getSelection().setBaseAndExtent(l[2].firstChild, 2, l[4], 1); });
+  await page.click("#copy");
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()) === "let sum = 0;\n  for (const item of items) {\n    ");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await page.click("#search-open"); // 表示のまま検索できる
+  await page.fill("#find", "item.price");
+  await page.waitForFunction(() => document.getElementById("count").textContent.includes("2件"));
+  await page.click("#next");
+  assert.ok(await page.locator("#code-view").isVisible());
+  await page.click("#search-close");
+});
+
+await check("コード：閉じ忘れを知らせる", async (page) => {
+  await load(page, "bad.js", SAMPLE.replace("    }\n  }\n  return", "  }\n  return") + "\n".repeat(80) + "x();\n");
+  assert.match(await pairText(page), /^閉じていない \{　2行。抜けは7行の \{ の後かも$/);
+  await page.click("#pair-lonely");
+  assert.equal(await page.locator("#code-view .bad").count(), 1);
+  await page.screenshot({ path: root + "shots/code-bad.png" });
+});
+
+await check("コード：見ていた所のまま編集へ。自動字下げと閉じカッコ", async (page) => {
+  await load(page, "long.js", Array.from({ length: 400 }, (_, i) => `function f${i}() {\n  return ${i};\n}\n`).join(""));
+  await page.locator("#code-view").evaluate((n) => (n.scrollTop = 9000));
+  await tapCode(page, await page.evaluate(() => { const v = document.getElementById("code-view").getBoundingClientRect(); return [...document.querySelectorAll("#code-view .ln")].find((l) => l.getBoundingClientRect().top > v.top + 200 && l.textContent.includes("return")).textContent.trim(); }));
+  const line = await pairText(page);
+  await page.click("#mode");
+  const at = await body(page).evaluate((b) => b.value.slice(0, b.selectionStart).split("\n").length);
+  assert.ok(line.includes(`${at - 1}行 〜`), `${line} / ${at}`);
+  assert.ok((await body(page).evaluate((b) => b.scrollTop)) > 1000);
+  await body(page).fill("");
+  await body(page).focus();
+  await page.keyboard.type("if (a) {");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("b();");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("}");
+  assert.equal(await body(page).inputValue(), "if (a) {\n  b();\n}");
+  await page.waitForFunction(() => document.querySelector("#pair span").textContent === "{ 1行 〜 } 3行");
+  assert.equal(await page.locator("#backdrop mark").count(), 2);
+  await page.screenshot({ path: root + "shots/code-edit.png" });
+  await page.click("#pair-open");
+  assert.equal(await body(page).evaluate((b) => b.selectionStart), 7);
+});
+
+await check("コード：字下げを整えて、1回で戻す。言語も変えられる", async (page) => {
+  const flat = SAMPLE.replace(/^ +/gm, "");
+  await load(page, "flat.js", flat);
+  await page.click("#menu-open");
+  await page.screenshot({ path: root + "shots/code-menu.png" });
+  await page.click("#reindent");
+  assert.equal(await page.locator("#code-view").evaluate((n) => n.textContent), SAMPLE);
+  await page.click("#undo");
+  assert.equal(await page.locator("#code-view").evaluate((n) => n.textContent), flat);
+  await page.click("#menu-open");
+  await page.selectOption("#language", "python");
+  assert.ok(await page.locator("#reindent").isHidden());
+  await page.click("#menu-close");
+  const file = await download(page);
+  assert.equal(file.name, "flat.py");
+  await load(page, "a.ps1", "Write-Host 'あ'\n");
+  assert.equal((await download(page)).data.toString("utf8"), "\ufeffWrite-Host 'あ'\n");
+});
+
+await check("コード：危ない文字があっても、ただの文字として出す", async (page) => {
+  const html = '<script>window.hit=1</script>\n<img src=x onerror="window.hit=1">\n&amp;&lt;b&gt;';
+  await load(page, "x.html", html);
+  assert.equal(await page.locator("#code-view").evaluate((n) => n.textContent), html);
+  assert.equal(await page.evaluate(() => window.hit), undefined);
+  assert.equal(await page.locator("#code-view img").count(), 0);
+});
+
+await check("普通のメモでも、改行で字下げを引き継ぐ", async (page) => {
+  await body(page).focus();
+  await page.keyboard.type("  - 牛乳");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("卵");
+  assert.equal(await body(page).inputValue(), "  - 牛乳\n  卵");
+  assert.ok(await page.locator("#pair").isHidden());
+});
+
+await check("コード：大きなファイルの速さ", async (page) => {
+  const big = SAMPLE.repeat(500);
+  let t = Date.now();
+  await load(page, "big.js", big);
+  await page.waitForSelector("#code-view .ln");
+  console.log("      ", big.split("\n").length, "行のコードを開く", Date.now() - t, "ms");
+  t = Date.now();
+  await tapCode(page, "sum += item");
+  console.log("       カッコの対を示す", Date.now() - t, "ms");
+  await page.click("#mode");
+  t = Date.now();
+  await page.keyboard.type("0123456789");
+  console.log("       編集で10文字入力", Date.now() - t, "ms");
 });
 
 await check("アプリ名・版番号・クレジット", async (page) => {
