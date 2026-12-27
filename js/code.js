@@ -4,6 +4,7 @@ import powershell from "../vendor/highlight-powershell.js";
 import dos from "../vendor/highlight-dos.js";
 import vbscript from "../vendor/highlight-vbscript.js";
 import dart from "../vendor/highlight-dart.js";
+import { scanJsx } from "./jsx.js";
 
 for (const [name, language] of Object.entries({ powershell, dos, vbscript, dart })) hljs.registerLanguage(name, language);
 
@@ -65,15 +66,12 @@ const GENERIC = new Set("typescript java csharp kotlin swift dart cpp rust".spli
  * その引用符だけを、長さを変えずに伏せて渡す。位置しか使わないので、表示する文字は変わらない
  */
 const maskRegex = (text) =>
-  text.replace(/(?<=\$\{[^\n]{0,200}[(,=]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/(?=[dgimsuvy]*\s*[,).;])/g, (m) =>
-    m.replace(/\[(?:\\.|[^\]\\\n])*\]/g, (set) => set.replace(/["'`]/g, "_")),
-  );
+  text.replace(/(?<=\$\{[^\n]{0,200}[(,=]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/(?=[dgimsuvy]*\s*[,).;])/g, (m) => m.replace(/["'`]/g, "_"));
 
 /** 色分けの結果を、位置の付いた並び {start, end, cls, quiet, prose} に直す。quiet は文字列やコメントの中 */
 function tokenize(text, lang) {
   const segments = [];
-  const tags = [];
-  if (!lang || text.length > COLOR_LIMIT) return { segments: [{ start: 0, end: text.length, cls: "", quiet: "", prose: true }], tags };
+  if (!lang || text.length > COLOR_LIMIT) return { segments: [{ start: 0, end: text.length, cls: "", quiet: "", prose: true }] };
   // HTMLに埋め込んだPHPは、タグも読める方の辞書を使う
   const name = lang === "php" && isTemplate(text) ? "php-template" : lang;
   const html = hljs.highlight(lang === "javascript" || lang === "typescript" ? maskRegex(text) : text, { language: name, ignoreIllegals: true }).value;
@@ -81,12 +79,11 @@ function tokenize(text, lang) {
   let at = 0;
   for (const [token, cls, entity] of html.matchAll(/<span class="([^"]*)">|<\/span>|&(amp|lt|gt|quot|#x27);|[^<&]+/g)) {
     if (cls !== undefined) {
-      stack.push({ cls, at });
+      stack.push({ cls });
       continue;
     }
     if (token === "</span>") {
-      const { cls: closed, at: start } = stack.pop();
-      if (closed === "hljs-tag") tags.push({ start, end: at });
+      stack.pop();
       continue;
     }
     const length = entity ? ENTITY[entity].length : token.length;
@@ -105,7 +102,7 @@ function tokenize(text, lang) {
     else segments.push({ start: at, end: at + length, cls: color, quiet, prose });
     at += length;
   }
-  return { segments, tags };
+  return { segments };
 }
 
 /** HTMLのタグを読む。「>」や引用符の書き忘れがあっても、次のタグから読み直せるようにする */
@@ -193,10 +190,44 @@ function genericPairs(text, segments) {
 
 const bracket = (at, ch) => ({ at, end: at + 1, name: ch, open: ch in CLOSER, want: CLOSER[ch] });
 
-function findPairs(text, lang, { segments, tags: colored }) {
+/** 本文中のカッコは、同じタグの中で対になるものだけを示す（顔文字などがあるので閉じ忘れとは言わない） */
+function loosePairs(loose, tags) {
+  const pairs = [];
+  let open = [];
+  let next = 0;
+  for (const mark of loose) {
+    while (next < tags.length && tags[next].start < mark.at) {
+      next++;
+      open = [];
+    }
+    if (next && tags[next - 1].end > mark.at) continue; // タグの中
+    if (mark.open) open.push(mark);
+    else if (open.at(-1)?.want === mark.name) pairs.push({ open: open.pop(), close: mark, depth: open.length });
+  }
+  return pairs;
+}
+
+function typePairs(text, segments, tags) {
+  const outside = genericPairs(text, segments).filter(([a]) => !tags.some((t) => t.start <= a && a < t.end));
+  return outside.map(([a, b]) => ({ open: { at: a, end: a + 1, name: "<" }, close: { at: b, end: b + 1, name: ">" }, depth: 0 }));
+}
+const byPosition = (a, b) => a.open.at - b.open.at || b.close.at - a.close.at;
+
+/** React（JSX／TSX）。JSXがなければ null */
+function findJsxPairs(text, lang) {
+  if (!/^(javascript|typescript)$/.test(lang) || text.length > COLOR_LIMIT) return null;
+  const found = scanJsx(text);
+  if (!found) return null;
+  const { tags, problems, segments } = found;
+  const pairs = [...found.pairs, ...loosePairs(found.loose, tags), ...(GENERIC.has(lang) ? typePairs(text, segments, tags) : [])].sort(byPosition);
+  const alone = found.lonely.filter((m) => !problems.some((p) => p.at === m.at)).sort((a, b) => a.at - b.at);
+  return { pairs, jsx: true, suspect: !problems.length && alone.some((m) => m.open) ? findSuspect(text, pairs) : null, lonely: [...problems, ...alone] };
+}
+
+function findPairs(text, lang, { segments }) {
   const small = Boolean(lang) && text.length <= COLOR_LIMIT;
   const markup = small && (lang === "xml" || (lang === "php" && isTemplate(text)));
-  const tags = markup ? scanTags(text) : colored;
+  const tags = markup ? scanTags(text) : [];
   const marks = [];
   const loose = []; // HTMLの本文中のカッコ
   for (const { start, end, quiet, prose } of segments) {
@@ -235,32 +266,17 @@ function findPairs(text, lang, { segments, tags: colored }) {
   }
   lonely.push(...stack);
 
-  // 本文中のカッコは、同じタグの中で対になるものだけを示す（顔文字などがあるので閉じ忘れとは言わない）
-  let open = [];
-  let next = 0;
-  for (const mark of loose) {
-    while (next < tags.length && tags[next].start < mark.at) {
-      next++;
-      open = [];
-    }
-    if (next && tags[next - 1].end > mark.at) continue; // タグの中
-    if (mark.open) open.push(mark);
-    else if (open.at(-1)?.want === mark.name) pairs.push({ open: open.pop(), close: mark, depth: open.length });
-  }
-  if (small && GENERIC.has(lang))
-    for (const [a, b] of genericPairs(text, segments))
-      if (!tags.some((t) => t.start <= a && a < t.end)) pairs.push({ open: { at: a, end: a + 1, name: "<" }, close: { at: b, end: b + 1, name: ">" }, depth: 0 });
-  pairs.sort((a, b) => a.open.at - b.open.at || b.close.at - a.close.at);
+  pairs.push(...loosePairs(loose, tags));
+  if (small && GENERIC.has(lang)) pairs.push(...typePairs(text, segments, tags));
+  pairs.sort(byPosition);
 
-  const jsx = !markup && tags.length > 0;
   // <p> や <li> は閉じを省ける。ほかの所で閉じている文章なら、閉じないのは書き忘れとみなす
   const strict = marks.some((m) => OPTIONAL.has(m.tag) && !m.open);
   const sure = (m) => (m.tag !== undefined ? !OPTIONAL.has(m.tag) || !m.open || strict : !LOOSE.has(lang));
-  // コードの中のタグ（JSX）は、色分けの部品では正確に読めないため、閉じ忘れとは言わない
-  const alone = small && !jsx ? lonely.filter(sure).sort((a, b) => a.at - b.at) : [];
+  const alone = small ? lonely.filter(sure).sort((a, b) => a.at - b.at) : [];
   return {
     pairs,
-    jsx,
+    jsx: false,
     suspect: !problems.length && alone.some((m) => m.open) ? findSuspect(text, pairs) : null,
     lonely: [...problems, ...alone.filter((m) => !problems.some((p) => p.at === m.at))],
   };
@@ -280,7 +296,7 @@ let last = {};
 export function analyze(text, lang) {
   if (last.text === text && last.lang === lang) return last.result;
   const tokens = tokenize(text, lang);
-  last = { text, lang, result: { ...tokens, ...findPairs(text, lang, tokens) } };
+  last = { text, lang, result: { ...tokens, ...(findJsxPairs(text, lang) ?? findPairs(text, lang, tokens)) } };
   return last.result;
 }
 

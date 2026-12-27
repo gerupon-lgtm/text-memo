@@ -495,6 +495,15 @@ await check("コード：HTMLのタグと、種類ごとの選び直し", async 
   assert.ok(!over);
 });
 
+await check("コード：Reactの閉じ忘れ", async (page) => {
+  await load(page, "a.tsx", 'export function A() {\n  return (\n    <div className="a">\n      <div>\n        <b>あ</b>\n      <p>い</p>\n    </div>\n  );\n}\n');
+  assert.equal(await pairText(page), "閉じていない <div>　4行");
+  await page.locator("#pair-lonely").click();
+  await tapCode(page, "い");
+  assert.equal(await pairText(page), "<p> 〜 </p>　6行");
+  await page.screenshot({ path: root + "shots/jsx.png" });
+});
+
 await check("コード：閉じ忘れを知らせる", async (page) => {
   await load(page, "bad.js", SAMPLE.replace("    }\n  }\n  return", "  }\n  return") + "\n".repeat(80) + "x();\n");
   assert.match(await pairText(page), /^閉じていない \{　2行。抜けは7行の \{ の後かも$/);

@@ -82,10 +82,53 @@ test("埋め込みの中の、引用符を含む正規表現を読み違えな�
   assert.deepEqual(told(t, "javascript"), []);
   assert.deepEqual(told(t.slice(0, -1), "javascript"), ["{1"]);
 });
-test("JSXでは閉じ忘れを断定しない", () => {
-  const a = analyze("const a = () => <div onClick={() => { x(); }}>{b && <b>c</b>}</div>;", "javascript");
-  assert.equal(a.jsx, true);
-  assert.deepEqual(a.lonely, []);
+test("React（JSX／TSX）：正しいコードでは何も言わない", () => {
+  const ok = `// <div>
+const a = () => <div onClick={() => { x("}"); }} title="a > b" {...rest}>{b && <b>c</b>}{/* </p> */} it's :) 1/2 // x</div>;
+const id = <T,>(x: T): Array<T> => (i++ < n ? [x] : x! < 3 ? /["'<]/.test(x) : []);
+const f = <T extends object>(m: Map<string, T>) => <><Select<Item> value={m} /><img src='a' /></>;
+if (a) /[)}"]/.test(b);
+const s = \`<div>\${list.map((v) => <li key={v}>{v}</li>)}</p>\`;`;
+  assert.equal(analyze(ok, "typescript").jsx, true);
+  assert.deepEqual(told(ok, "typescript"), []);
+  assert.equal(analyze("const a = `<b>${x}</b>`; for (;i<n;) {}", "javascript").jsx, false);
+  assert.equal(analyze("const t = `\nreturn (\n  <div>\n`;", "javascript").jsx, false);
+});
+test("React（JSX／TSX）：閉じ忘れを、その場所で知らせる", () => {
+  const ok = `function A() {
+  return (
+    <div className="a">
+      <div>
+        <Item name="x" onPick={() => { go(1); }} />
+        {list.map((v) => (
+          <li key={v}>{v}</li>
+        ))}
+      </div>
+      <p>text</p>
+    </div>
+  );
+}
+const B = () => <p>b</p>;
+`;
+  const cut = (from, to = "") => told(ok.replace(from, to), "javascript");
+  assert.deepEqual(cut("", ""), []);
+  assert.deepEqual(cut("      </div>\n"), ["<div>4"]); // 同じ名前の入れ子でも、内側を指す
+  assert.deepEqual(cut("    </div>\n  );", "  );"), ["<div>3"]);
+  assert.deepEqual(cut("text</p>", "text"), ["<p>10"]);
+  assert.deepEqual(cut("{v}</li>", "{v</li>"), ["{7"]);
+  assert.deepEqual(cut("</li>"), ["<li>7"]);
+  assert.deepEqual(cut("go(1); }", "go(1); "), ["{5"]);
+  assert.deepEqual(cut("<p>text"), ["</p>10"]);
+  assert.deepEqual(cut(' name="x"', ' name="x'), ['<Item>5" が閉じていない']);
+  assert.deepEqual(cut("<div className=\"a\">", "<div className=\"a\""), ["<div>3> がない"]);
+  assert.deepEqual(told('const P = () => (\n  <p className="a">{x}\n);\n', "javascript"), ["<p>2"]);
+});
+test("React（JSX／TSX）：タグとカッコの対", () => {
+  const t = "const a = () => (<ul>{b.map((v) => <li key={v}>(あ)</li>)}</ul>);";
+  const at = (needle) => { const p = pairAt(analyze(t, "javascript"), t.indexOf(needle)); return t.slice(p.open.at, p.close.end); };
+  assert.equal(at("あ"), "(あ)");
+  assert.equal(at("</li>"), "<li key={v}>(あ)</li>");
+  assert.equal(at("<ul>"), "<ul>{b.map((v) => <li key={v}>(あ)</li>)}</ul>");
 });
 test("改行で字下げを引き継ぐ・カッコの後は1段深くする", () => {
   assert.equal(press("  - a|", null), "  - a\n  |");
@@ -129,6 +172,14 @@ test("字下げを整えても、行頭の空白以外は変わらない", async
   for (let i = 0; i < 3000; i++) {
     const t = Array.from({ length: 25 }, () => tagBits[rnd(tagBits.length)]).join("");
     for (const p of analyze(t, ["xml", "php"][i % 2]).pairs) assert.ok(p.open.end <= p.close.at, t);
+  }
+  const jsxBits = ["<a>", "</a>", "<", ">", "/>", "{", "}", "(", ")", "`", "${", '"', "=", "\n", ")\n", "return ", "/", "x", "=>", "<b c="];
+  for (let i = 0; i < 6000; i++) {
+    const t = "return <a>" + Array.from({ length: 30 }, () => jsxBits[rnd(jsxBits.length)]).join("") + "</a>";
+    const { pairs, lonely, segments } = analyze(t, "typescript");
+    for (const p of pairs) assert.ok(p.open.end <= p.close.at, t);
+    for (const m of lonely) assert.ok(m.at >= 0 && m.at < m.end && m.end <= t.length, t);
+    assert.equal(segments.at(-1).end, t.length, t);
   }
   const bits = ["{", "}", "(", ")", "[", "]", "\n", "\n", "  ", "a", "'", '"', "`", "${", "/*", "*/", "//", "<div>", "</div>", "case ", "if (x)", "else", ";", "😀", "#"];
   for (let i = 0; i < 1500; i++) {
