@@ -56,12 +56,27 @@ const OPTIONAL = new Set("html head body li p dt dd td th tr thead tbody tfoot o
 const CLOSER = { "(": ")", "[": "]", "{": "}" };
 const ENTITY = { amp: "&", lt: "<", gt: ">", quot: '"', "#x27": "'" };
 
+const isTemplate = (text) => text.includes("?>") || !/^\s*<\?php/.test(text);
+/** 型の <T> を対として扱う言語 */
+const GENERIC = new Set("typescript java csharp kotlin swift dart cpp rust".split(" "));
+
+/**
+ * `${…}` の中の正規表現に引用符があると（例 /[\\/:*?"<>|]/）、色分けの部品が文字列の始まりと取り違える。
+ * その引用符だけを、長さを変えずに伏せて渡す。位置しか使わないので、表示する文字は変わらない
+ */
+const maskRegex = (text) =>
+  text.replace(/(?<=\$\{[^\n]{0,200}[(,=]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/(?=[dgimsuvy]*\s*[,).;])/g, (m) =>
+    m.replace(/\[(?:\\.|[^\]\\\n])*\]/g, (set) => set.replace(/["'`]/g, "_")),
+  );
+
 /** 色分けの結果を、位置の付いた並び {start, end, cls, quiet, prose} に直す。quiet は文字列やコメントの中 */
 function tokenize(text, lang) {
   const segments = [];
   const tags = [];
   if (!lang || text.length > COLOR_LIMIT) return { segments: [{ start: 0, end: text.length, cls: "", quiet: "", prose: true }], tags };
-  const html = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value;
+  // HTMLに埋め込んだPHPは、タグも読める方の辞書を使う
+  const name = lang === "php" && isTemplate(text) ? "php-template" : lang;
+  const html = hljs.highlight(lang === "javascript" || lang === "typescript" ? maskRegex(text) : text, { language: name, ignoreIllegals: true }).value;
   const stack = [];
   let at = 0;
   for (const [token, cls, entity] of html.matchAll(/<span class="([^"]*)">|<\/span>|&(amp|lt|gt|quot|#x27);|[^<&]+/g)) {
@@ -83,35 +98,125 @@ function tokenize(text, lang) {
       else if (kind) quiet = quiet === "comment" || kind === "comment" || kind === "doctag" || kind === "quote" ? "comment" : "string";
       if (c.startsWith("language-")) language = c.slice(9);
     }
-    const name = stack.findLast(({ cls: c }) => c.startsWith("hljs-"))?.cls ?? "";
+    const color = stack.findLast(({ cls: c }) => c.startsWith("hljs-"))?.cls ?? "";
     const prose = lang === "xml" && language === "xml";
     const last = segments.at(-1);
-    if (last && last.cls === name && last.quiet === quiet && last.prose === prose) last.end = at + length;
-    else segments.push({ start: at, end: at + length, cls: name, quiet, prose });
+    if (last && last.cls === color && last.quiet === quiet && last.prose === prose) last.end = at + length;
+    else segments.push({ start: at, end: at + length, cls: color, quiet, prose });
     at += length;
   }
   return { segments, tags };
 }
 
-function findPairs(text, lang, { segments, tags }) {
-  const marks = [];
-  for (const { start, end, quiet, prose } of segments) {
-    if (quiet || prose) continue;
-    for (let i = start; i < end; i++) {
-      const ch = text[i];
-      if ("()[]{}".includes(ch)) marks.push({ at: i, end: i + 1, name: ch, open: ch in CLOSER, want: CLOSER[ch] });
+/** HTMLのタグを読む。「>」や引用符の書き忘れがあっても、次のタグから読み直せるようにする */
+function scanTags(text) {
+  const tags = [];
+  const start = /<(?:!--|!\[CDATA\[|[?!]|\/?[A-Za-z])/g;
+  for (let m; (m = start.exec(text)); ) {
+    const at = m.index;
+    const skip = { "<!--": "-->", "<![CDATA[": "]]>", "<?": "?>", "<!": ">" }[m[0]];
+    if (skip) {
+      const end = text.indexOf(skip, at + m[0].length);
+      if (end < 0) break;
+      start.lastIndex = end + skip.length;
+      continue;
+    }
+    let i = at + m[0].length;
+    let problem = "";
+    for (; i < text.length && text[i] !== ">"; i++) {
+      if (text.startsWith("<?", i)) {
+        const end = text.indexOf("?>", i);
+        i = end < 0 ? text.length : end + 1;
+      } else if (text[i] === "<") {
+        problem = "> がない";
+        break;
+      } else if ((text[i] === '"' || text[i] === "'") && /=\s*$/.test(text.slice(Math.max(at, i - 20), i))) {
+        const end = text.indexOf(text[i], i + 1);
+        const value = end < 0 ? text.slice(i + 1) : text.slice(i + 1, end);
+        if (end < 0 || (/>[^]*\n[^]*<[/A-Za-z]/.test(value) && /=\s*$/.test(value)) ) {
+          // 引用符が閉じていない。最初の「>」をタグの終わりとみなす
+          problem = `${text[i]} が閉じていない`;
+          const close = text.indexOf(">", i);
+          i = close < 0 ? text.length : close;
+          break;
+        }
+        i = end;
+      }
+    }
+    if (i >= text.length && !problem) problem = "> がない";
+    const closed = text[i] === ">";
+    // 「>」がないときは、後ろの空白や改行を含めない
+    const end = closed ? i + 1 : at + text.slice(at, i).trimEnd().length;
+    const [, slash, name] = /^<(\/?)([^\s/>]*)/.exec(text.slice(at, end));
+    tags.push({ start: at, end, problem });
+    start.lastIndex = Math.max(end, at + 1);
+    const raw = /^(script|style|textarea|title)$/i.exec(name);
+    if (raw && !slash && closed && text[i - 1] !== "/") {
+      const close = text.slice(end).search(new RegExp(`</${raw[0]}`, "i"));
+      if (close < 0) break;
+      start.lastIndex = end + close;
     }
   }
-  for (const { start, end } of tags) {
+  return tags;
+}
+
+/** Map<string, T> のような型の < > を対にする。比較の < と紛れるものは対にしない */
+function genericPairs(text, segments) {
+  const masked = segments.map(({ start, end, quiet }) => (quiet ? " ".repeat(end - start) : text.slice(start, end))).join("");
+  const marks = [];
+  const used = new Set();
+  for (const { index } of masked.matchAll(/[\w$]</g)) {
+    const from = index + 1;
+    if (used.has(from)) continue;
+    const stack = [];
+    const found = [];
+    for (let i = from; i < Math.min(masked.length, from + 600); i++) {
+      const ch = masked[i];
+      if (ch === "<" || ch in CLOSER) stack.push(i);
+      else if (ch === ">" && masked[i - 1] === "=") continue;
+      else if (ch === ">" || ")]}".includes(ch)) {
+        const open = stack.pop();
+        if (open === undefined || (CLOSER[masked[open]] ?? ">") !== ch) break;
+        if (ch === ">") found.push([open, i]);
+        if (!stack.length) {
+          for (const [a, b] of found) {
+            used.add(a);
+            marks.push([a, b]);
+          }
+          break;
+        }
+      } else if (/&&|\|\||[=!]=/.test(masked.slice(i, i + 2)) || (ch === ";" && masked[stack.at(-1)] !== "{")) break;
+    }
+  }
+  return marks;
+}
+
+const bracket = (at, ch) => ({ at, end: at + 1, name: ch, open: ch in CLOSER, want: CLOSER[ch] });
+
+function findPairs(text, lang, { segments, tags: colored }) {
+  const small = Boolean(lang) && text.length <= COLOR_LIMIT;
+  const markup = small && (lang === "xml" || (lang === "php" && isTemplate(text)));
+  const tags = markup ? scanTags(text) : colored;
+  const marks = [];
+  const loose = []; // HTMLの本文中のカッコ
+  for (const { start, end, quiet, prose } of segments) {
+    if (quiet || !small) continue;
+    for (let i = start; i < end; i++) if ("()[]{}".includes(text[i])) (prose ? loose : marks).push(bracket(i, text[i]));
+  }
+  const pairs = [];
+  const problems = [];
+  for (const { start, end, problem } of tags) {
     const [, slash, name] = /^<(\/?)([^\s/>]*)/.exec(text.slice(start, end)) ?? [];
     if (name === undefined || name.startsWith("!") || name.startsWith("?")) continue;
     const key = name.toLowerCase();
-    if (!slash && (VOID.has(key) || text.slice(start, end).endsWith("/>"))) continue;
-    marks.push({ at: start, end, name: `<${slash}${name}>`, tag: key, open: !slash, want: `</${key}>` });
+    const mark = { at: start, end, name: `<${slash}${name}>`, tag: key, open: !slash, want: `</${key}>` };
+    if (problem) problems.push({ ...mark, problem });
+    if (!slash && (VOID.has(key) || text.slice(start, end).endsWith("/>"))) {
+      if (!problem) pairs.push({ open: { at: start, end: start + 1, name: "<" }, close: { at: end - 1, end, name: ">" }, depth: 0 });
+    } else marks.push(mark);
   }
   marks.sort((a, b) => a.at - b.at);
 
-  const pairs = [];
   const lonely = [];
   const stack = [];
   for (const mark of marks) {
@@ -129,11 +234,36 @@ function findPairs(text, lang, { segments, tags }) {
     pairs.push({ open: stack.pop(), close: mark, depth: hit });
   }
   lonely.push(...stack);
-  pairs.sort((a, b) => a.open.at - b.open.at);
-  // JSX（コードの中のタグ）は、色分けの部品では中のカッコを正確に読めない
-  const jsx = lang !== "xml" && tags.length > 0;
-  const sure = Boolean(lang) && !LOOSE.has(lang) && !jsx && text.length <= COLOR_LIMIT;
-  return { pairs, jsx, suspect: sure && lonely.some((m) => m.open) ? findSuspect(text, pairs) : null, lonely: sure ? lonely.filter((m) => !OPTIONAL.has(m.tag)).sort((a, b) => a.at - b.at) : [] };
+
+  // 本文中のカッコは、同じタグの中で対になるものだけを示す（顔文字などがあるので閉じ忘れとは言わない）
+  let open = [];
+  let next = 0;
+  for (const mark of loose) {
+    while (next < tags.length && tags[next].start < mark.at) {
+      next++;
+      open = [];
+    }
+    if (next && tags[next - 1].end > mark.at) continue; // タグの中
+    if (mark.open) open.push(mark);
+    else if (open.at(-1)?.want === mark.name) pairs.push({ open: open.pop(), close: mark, depth: open.length });
+  }
+  if (small && GENERIC.has(lang))
+    for (const [a, b] of genericPairs(text, segments))
+      if (!tags.some((t) => t.start <= a && a < t.end)) pairs.push({ open: { at: a, end: a + 1, name: "<" }, close: { at: b, end: b + 1, name: ">" }, depth: 0 });
+  pairs.sort((a, b) => a.open.at - b.open.at || b.close.at - a.close.at);
+
+  const jsx = !markup && tags.length > 0;
+  // <p> や <li> は閉じを省ける。ほかの所で閉じている文章なら、閉じないのは書き忘れとみなす
+  const strict = marks.some((m) => OPTIONAL.has(m.tag) && !m.open);
+  const sure = (m) => (m.tag !== undefined ? !OPTIONAL.has(m.tag) || !m.open || strict : !LOOSE.has(lang));
+  // コードの中のタグ（JSX）は、色分けの部品では正確に読めないため、閉じ忘れとは言わない
+  const alone = small && !jsx ? lonely.filter(sure).sort((a, b) => a.at - b.at) : [];
+  return {
+    pairs,
+    jsx,
+    suspect: !problems.length && alone.some((m) => m.open) ? findSuspect(text, pairs) : null,
+    lonely: [...problems, ...alone.filter((m) => !problems.some((p) => p.at === m.at))],
+  };
 }
 
 /** 閉じ忘れの手がかり。閉じカッコの字下げが、開いた行より浅い対のうち最初に閉じるもの */
@@ -156,13 +286,26 @@ export function analyze(text, lang) {
 
 /** その位置に接しているカッコの対。なければ、囲んでいる一番内側の対 */
 export function pairAt({ pairs }, offset) {
-  const touch = (m, at) => m.at <= at && at < m.end;
+  const touch = (m) => m.at <= offset && offset < m.end;
+  const size = ({ open, close }) => (touch(open) ? open.end - open.at : close.end - close.at);
+  const hits = pairs.filter((p) => touch(p.open) || touch(p.close));
   return (
-    pairs.find((p) => touch(p.open, offset) || touch(p.close, offset)) ??
+    (hits.length ? hits.reduce((a, b) => (size(b) < size(a) ? b : a)) : null) ??
     pairs.find((p) => p.open.end === offset || p.close.end === offset) ??
     pairs.findLast((p) => p.open.end <= offset && offset <= p.close.at) ??
     null
   );
+}
+
+/** pair と、それを囲む対のうち、種類（( [ { < タグ）ごとに一番内側のもの。内側から順に並ぶ */
+export function kindsAround({ pairs }, pair) {
+  const kinds = new Map();
+  const around = pairs.filter((p) => p.open.at <= pair.open.at && p.close.end >= pair.close.end);
+  for (const p of around.reverse()) {
+    const kind = p.open.tag === undefined ? p.open.name : "tag";
+    if (!kinds.has(kind)) kinds.set(kind, p);
+  }
+  return [...kinds.values()];
 }
 
 /** 一つ外側の対 */

@@ -4,7 +4,7 @@ import { SearchClient } from "./search-client.js";
 import { ENCODINGS, SAVE_ENCODINGS, encodingLabel, decode, encode, saveFormat, hasAlike, defaultExt, splitFileName, memoTitle, fileNameOf } from "./files.js";
 import { parseCsv, formatCsv, columnName } from "./csv.js";
 import { blockRange, moveBlock, indentBlock, indentUnit } from "./lines.js";
-import { LANGUAGES, COLOR_LIMIT, languageOf, analyze, pairAt, outerPair, indentNewline, alignCloser, reindent, canReindent } from "./code.js";
+import { LANGUAGES, COLOR_LIMIT, languageOf, analyze, pairAt, outerPair, kindsAround, indentNewline, alignCloser, reindent, canReindent } from "./code.js";
 import { cancel, listChanges } from "./changes.js";
 import { marked } from "../vendor/marked.js";
 import DOMPurify from "../vendor/purify.js";
@@ -387,6 +387,7 @@ const EDIT_LIMIT = 100_000; // 編集中にカッコの対応を調べる上限�
 let code = null; // 表示中のコード {lines, starts, at}。at は最後に触った位置
 let pair = null;
 let lonelyAt = -1;
+let kinds = []; // 選び直しの候補
 
 /** 改行で字下げを引き継ぎ、行頭の閉じカッコは開いた行にそろえる */
 function autoIndent(e) {
@@ -412,8 +413,9 @@ function renderCode() {
   const text = memo.body;
   const { segments, pairs, lonely } = analyze(text, language());
   const paint = new Map();
-  for (const p of pairs) if (!p.open.tag) for (const m of [p.open, p.close]) paint.set(m.at, `b${p.depth % 4}`);
-  for (const m of lonely) if (m.tag === undefined) paint.set(m.at, "bad");
+  for (const p of pairs) if ("([{".includes(p.open.name)) for (const m of [p.open, p.close]) paint.set(m.at, `b${p.depth % 4}`);
+  // 相手のないものは赤くする。タグは名前の所まで
+  for (const m of lonely) for (let i = m.at; i < Math.min(m.end, m.at + (m.tag === undefined ? 1 : m.name.length - 1)); i++) paint.set(i, "bad");
   const wrap = (part, cls) => (cls ? `<span class="${cls}">${escapeHtml(part)}</span>` : escapeHtml(part));
   const lines = [""];
   for (const { start, end, cls } of segments) {
@@ -448,6 +450,7 @@ function renderCode() {
   const starts = [];
   lines.reduce((at, _, i) => { nodes[i].index = i; starts.push(at); const next = text.indexOf("\n", at); return next < 0 ? text.length : next + 1; }, 0);
   code = { lines: nodes, starts, at: null };
+  for (const m of lonely) nodes[lineAt(m.at)].classList.add("warn");
   lonelyAt = -1;
   if (text.length > COLOR_LIMIT) toast("大きなファイルのため、色分けせずに表示しています");
 }
@@ -548,6 +551,7 @@ function setPair(next, { note } = {}) {
     for (const l of code.lines) l.classList.remove("in");
     paintRanges("pair", pair ? [rangeOf(pair.open.at, pair.open.end), rangeOf(pair.close.at, pair.close.end)] : []);
   }
+  $("pair-kinds").replaceChildren();
   if (bar.hidden) return;
   const { lonely, suspect } = analyze(memo.body, language());
   for (const id of ["pair-open", "pair-close", "pair-outer"]) $(id).hidden = !pair;
@@ -557,12 +561,20 @@ function setPair(next, { note } = {}) {
     const [a, b] = [lineNumber(pair.open.at), lineNumber(pair.close.at)];
     label.textContent = a === b ? `${pair.open.name} 〜 ${pair.close.name}　${a}行` : `${pair.open.name} ${a}行 〜 ${pair.close.name} ${b}行`;
     $("pair-outer").disabled = !outerPair(analyze(memo.body, language()), pair);
+    // 表示中は、囲んでいるカッコやタグを種類ごとに選べるようにする
+    const around = kinds.includes(pair) ? kinds : (kinds = kindsAround(analyze(memo.body, language()), pair));
+    if (view && around.length > 1)
+      $("pair-kinds").append(...around.map((p) => {
+        const button = el("button", { type: "button", textContent: p.open.tag === undefined ? `${p.open.name} ${p.close.name}` : p.open.name, onclick: () => setPair(p) });
+        button.ariaPressed = String(p === pair);
+        return button;
+      }));
     if (view && a !== b) for (let i = a - 1; i < b; i++) code.lines[i].classList.add("in");
   } else if (note) label.textContent = note;
   else if (lonely.length) {
     const m = lonely[0];
-    label.textContent = `${m.open ? "閉じていない" : "相手のない"} ${m.name}　${lineNumber(m.at)}行${lonely.length > 1 ? `（全${lonely.length}か所）` : ""}${suspect ? `。抜けは${lineNumber(suspect.at)}行の ${suspect.name} の後かも` : ""}`;
-  } else label.textContent = "カッコの中をタップすると、対になる位置を示します";
+    label.textContent = `${m.problem ? `${m.name} の ${m.problem}` : `${m.open ? "閉じていない" : "相手のない"} ${m.name}`}　${lineNumber(m.at)}行${lonely.length > 1 ? `（全${lonely.length}か所）` : ""}${suspect ? `。抜けは${lineNumber(suspect.at)}行の ${suspect.name} の後かも` : ""}`;
+  } else label.textContent = "カッコやタグの中をタップすると、対になる位置を示します";
 }
 
 /** 編集中：カッコの対に色を付ける */

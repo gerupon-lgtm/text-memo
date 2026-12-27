@@ -452,7 +452,7 @@ await check("コード：色分け・行番号・カッコの対応", async (pag
   await page.waitForSelector("#code-view .ln");
   assert.equal(await page.locator("#code-view").evaluate((n) => n.textContent), SAMPLE);
   assert.ok((await page.locator("#code-view .hljs-keyword").count()) >= 5);
-  assert.match(await pairText(page), /カッコの中をタップ/);
+  assert.match(await pairText(page), /タグの中をタップ/);
   await tapCode(page, "sum += item");
   assert.equal(await pairText(page), "{ 5行 〜 } 7行");
   assert.equal(await page.locator("#code-view .ln.in").count(), 3);
@@ -475,6 +475,24 @@ await check("コード：色分け・行番号・カッコの対応", async (pag
   await page.click("#next");
   assert.ok(await page.locator("#code-view").isVisible());
   await page.click("#search-close");
+});
+
+await check("コード：HTMLのタグと、種類ごとの選び直し", async (page) => {
+  await load(page, "p.html", '<main>\n  <ul>\n    <li>りんご\n    <li>みかん</li>\n  </ul>\n  <button onclick="go()">送る</button>\n  <script>\n    list.forEach((item) => {\n      show(item, [1, 2]);\n    });\n  </script>\n</main>\n');
+  assert.equal(await pairText(page), "閉じていない <li>　3行");
+  assert.equal(await page.locator("#code-view .bad").allTextContents().then((x) => x.join("")), "<li");
+  assert.equal(await page.locator("#code-view .ln.warn").count(), 1);
+  await page.screenshot({ path: root + "shots/html-bad.png" });
+  await tapCode(page, "みかん");
+  assert.equal(await pairText(page), "<li> 〜 </li>　4行");
+  await tapCode(page, "1, 2");
+  assert.deepEqual(await page.locator("#pair-kinds button").allTextContents(), ["[ ]", "( )", "{ }", "<script>"]);
+  await page.locator("#pair-kinds button", { hasText: "{ }" }).click();
+  assert.equal(await pairText(page), "{ 8行 〜 } 10行");
+  assert.equal(await page.locator("#pair-kinds button").count(), 4); // 選んでも候補は残る
+  await page.screenshot({ path: root + "shots/html-kinds.png" });
+  const over = await page.evaluate(() => { const b = document.getElementById("pair"); return b.scrollWidth > b.clientWidth; });
+  assert.ok(!over);
 });
 
 await check("コード：閉じ忘れを知らせる", async (page) => {

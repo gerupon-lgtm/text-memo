@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { analyze, pairAt, outerPair, indentNewline, alignCloser, reindent, canReindent, languageOf, LANGUAGES } from "../js/code.js";
+import { analyze, pairAt, outerPair, kindsAround, indentNewline, alignCloser, reindent, canReindent, languageOf, LANGUAGES } from "../js/code.js";
 
 const read = (name) => readFile(new URL(`../${name}`, import.meta.url), "utf8");
 const names = (list) => list.map((m) => m.name);
@@ -52,6 +52,36 @@ test("HTMLはタグの対も示す", () => {
   assert.equal(outerPair(a, pairAt(a, t.indexOf("b()"))).open.name, "<script>");
   assert.deepEqual(names(analyze("<div><span></div>", "xml").lonely), ["<span>"]);
 });
+const told = (t, lang) => analyze(t, lang).lonely.map((m) => `${m.name}${t.slice(0, m.at).split("\n").length}${m.problem ?? ""}`);
+test("HTML：タグの閉じ忘れ、「>」や引用符の書き忘れ", () => {
+  assert.deepEqual(told("<body>\n<p>a\n<p>b</p>\n<ul>\n<li>x\n<li>y</li>\n</ul>\n</body>", "xml"), ["<p>2", "<li>5"]);
+  assert.deepEqual(told("<ul>\n<li>a\n<li>b\n</ul>\n<p>x\n<p>y", "xml"), []); // わざと省く書き方
+  assert.deepEqual(told("<div>\n</p>\n</div>", "xml"), ["</p>2"]);
+  assert.deepEqual(told('<div class="a"\n  <p>x</p>\n</div>', "xml"), ["<div>1> がない"]);
+  assert.deepEqual(told('<div class="a>\n  <p>x</p>\n</div>\n<b class="c">y</b>', "xml"), ['<div>1" が閉じていない']);
+  assert.deepEqual(told("<div>\n</div\n<p>x</p>", "xml"), ["</div>2> がない"]);
+  assert.deepEqual(told('<!-- <div> --><!doctype html><a title="a > b" href=x>c</a><br><img src="a"/><script>if (a < b) { s = "<div>"; }</script>', "xml"), []);
+  assert.deepEqual(told('<div <?php if ($a > 1) { ?>class="x"<?php } ?>>\n<span>\n</div>', "php"), ["<span>2"]);
+});
+test("HTML本文のカッコ、< >、型の < > も対になる", () => {
+  const at = (t, lang, needle) => { const p = pairAt(analyze(t, lang), t.indexOf(needle)); return p && t.slice(p.open.at, p.close.end); };
+  assert.equal(at("<p>あ (い [う]) :) </p>", "xml", "う"), "[う]");
+  assert.equal(at("<p>あ (い [う]) :) </p>", "xml", "い"), "(い [う])");
+  assert.equal(at("<p>a<br>b</p>", "xml", "<br>"), "<br>");
+  assert.equal(at("const m: Map<string, Array<number>> = f(a < b, c > d);", "typescript", "number"), "<number>");
+  assert.equal(at("const m: Map<string, Array<number>> = f(a < b, c > d);", "typescript", "b, c"), "(a < b, c > d)");
+  assert.equal(at("for (let i=0; i<n; i++) { if (a>b) c(); }", "typescript", "n;"), "(let i=0; i<n; i++)");
+});
+test("囲んでいるカッコを種類ごとに選べる", () => {
+  const t = "<script>f([1, () => { g((x)); }]);</script>";
+  const a = analyze(t, "xml");
+  assert.deepEqual(kindsAround(a, pairAt(a, t.indexOf("x)"))).map((p) => p.open.name), ["(", "{", "[", "<script>"]);
+});
+test("埋め込みの中の、引用符を含む正規表現を読み違えない", () => {
+  const t = 'function f() {\n  a = `${(b || c).replace(/[\\\\/:*?"<>|]/g, "_")}.dxf`;\n  g("{");\n}';
+  assert.deepEqual(told(t, "javascript"), []);
+  assert.deepEqual(told(t.slice(0, -1), "javascript"), ["{1"]);
+});
 test("JSXでは閉じ忘れを断定しない", () => {
   const a = analyze("const a = () => <div onClick={() => { x(); }}>{b && <b>c</b>}</div>;", "javascript");
   assert.equal(a.jsx, true);
@@ -95,6 +125,11 @@ test("字下げを整えても、行頭の空白以外は変わらない", async
   // 壊れたコードをでたらめに作っても、文字が消えたり止まったりしない
   let seed = 3;
   const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const tagBits = ["<", ">", "</", "/>", "<div", "<p>", "</p>", '="', "'", "=", "<!--", "-->", "<?", "?>", "<script>", "</script>", "a", " ", "\n", "(", ")"];
+  for (let i = 0; i < 3000; i++) {
+    const t = Array.from({ length: 25 }, () => tagBits[rnd(tagBits.length)]).join("");
+    for (const p of analyze(t, ["xml", "php"][i % 2]).pairs) assert.ok(p.open.end <= p.close.at, t);
+  }
   const bits = ["{", "}", "(", ")", "[", "]", "\n", "\n", "  ", "a", "'", '"', "`", "${", "/*", "*/", "//", "<div>", "</div>", "case ", "if (x)", "else", ";", "😀", "#"];
   for (let i = 0; i < 1500; i++) {
     const t = Array.from({ length: 30 }, () => bits[rnd(bits.length)]).join("");
